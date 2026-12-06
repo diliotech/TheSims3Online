@@ -4,15 +4,22 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 
 function credentialFile(config, documents) {
-  const id = crypto.createHash('sha256').update(JSON.stringify([config.serverUrl, config.room, path.resolve(documents).toLowerCase()])).digest('hex');
+  const id = crypto.createHash('sha256').update(JSON.stringify([identityEndpoint(config), config.room, path.resolve(documents).toLowerCase()])).digest('hex');
   const directory = config.identityDirectory || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '.local', 'share'), 'TS3Multiplayer', 'identities');
   return path.join(directory, id + '.json');
+}
+function identityEndpoint(config) {
+  if (!config.bridgeIdentity) return config.serverUrl;
+  const url = new URL(config.serverUrl);
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !/^[a-f0-9]{64}$/.test(config.bridgeIdentity))
+    throw Error('Identidade do convite invalida para a ponte local.');
+  return 'bridge:' + config.bridgeIdentity;
 }
 function readResumeIdentity(config, documents) {
   const file = credentialFile(config, documents);
   if (!fs.existsSync(file)) return null;
   const value = JSON.parse(fs.readFileSync(file, 'utf8'));
-  if (value.serverUrl !== config.serverUrl || value.room !== config.room || !/^[a-f0-9]{64}$/.test(value.resumeKey || '')) throw Error('Identidade de recuperacao local invalida.');
+  if (value.serverUrl !== identityEndpoint(config) || value.room !== config.room || !/^[a-f0-9]{64}$/.test(value.resumeKey || '')) throw Error('Identidade de recuperacao local invalida.');
   return value;
 }
 function rememberResumeIdentity(config, documents, identity, previous) {
@@ -21,7 +28,7 @@ function rememberResumeIdentity(config, documents, identity, previous) {
   const file = credentialFile(config, documents);
   fs.mkdirSync(path.dirname(file), {recursive: true, mode: 0o700});
   const temp = file + '.new-' + crypto.randomUUID();
-  const record = {serverUrl: config.serverUrl, room: config.room, playerId: identity.playerId, slot: identity.slot,
+  const record = {serverUrl: identityEndpoint(config), room: config.room, playerId: identity.playerId, slot: identity.slot,
     sessionId: identity.sessionId, incarnation: identity.incarnation, resumeKey};
   try {fs.writeFileSync(temp, JSON.stringify(record) + '\n', {flag: 'wx', mode: 0o600}); fs.renameSync(temp, file);}
   finally {if (fs.existsSync(temp)) fs.unlinkSync(temp);}

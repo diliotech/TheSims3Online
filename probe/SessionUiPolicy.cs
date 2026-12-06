@@ -37,6 +37,9 @@ namespace TS3MultiplayerObservation
         private static readonly Dictionary<WindowBase, bool> sSessionUiDisabledButtons = new Dictionary<WindowBase, bool>();
         private static readonly Dictionary<OptionsModel, bool> sSessionUiSaveModels = new Dictionary<OptionsModel, bool>();
         private static readonly List<FieldInfo> sSessionKnownDialogFields = new List<FieldInfo>();
+#if NATIVE_BUY_TRIAL
+        private static WindowBase sSessionBuildBuyScene;
+#endif
 
         private static FieldInfo SessionUiField(Type type, string name, bool isStatic)
         {
@@ -127,7 +130,7 @@ namespace TS3MultiplayerObservation
                 if ((common == null || sSessionPuckMenuInfo.GetValue(common) == null) &&
                     (casCommon == null || sSessionPuckMenuInfo.GetValue(casCommon) == null)) return;
                 enabled = false;
-                tooltip = "Indisponivel durante a sessao multiplayer.";
+                tooltip = ModText("Session.OptionUnavailable");
             }
             catch (Exception error) { FailMultiplayerSession("SESSION_UI_MENU", error.GetType().Name + ": " + error.Message); }
         }
@@ -137,6 +140,9 @@ namespace TS3MultiplayerObservation
             if (!sSessionUiPolicyStarted || !PlayerModeEnabled || MultiplayerSessionFailed) return;
             try
             {
+#if NATIVE_BUY_TRIAL
+                AttachSessionBuildBuyTriggers();
+#endif
                 // EA Show methods check this flag before constructing dialogs
                 // and acquiring pause tokens. Direct-construction exceptions are
                 // canceled below when their active window is observable.
@@ -195,6 +201,36 @@ namespace TS3MultiplayerObservation
             }
             catch (Exception error) { FailMultiplayerSession("SESSION_UI_POLICY", error.GetType().Name + ": " + error.Message); }
         }
+
+#if NATIVE_BUY_TRIAL
+        private static void AttachSessionBuildBuyTriggers()
+        {
+            WindowBase scene = UIManager.GetSceneWindow();
+            if (ReferenceEquals(scene, sSessionBuildBuyScene)) return;
+            DetachSessionBuildBuyTriggers();
+            if (scene == null) return;
+            scene.TriggerDown += OnSessionBuildBuyTrigger;
+            sSessionBuildBuyScene = scene;
+        }
+
+        private static void DetachSessionBuildBuyTriggers()
+        {
+            if (sSessionBuildBuyScene != null) sSessionBuildBuyScene.TriggerDown -= OnSessionBuildBuyTrigger;
+            sSessionBuildBuyScene = null;
+        }
+
+        private static void OnSessionBuildBuyTrigger(WindowBase sender, UITriggerEventArgs args)
+        {
+            const uint BuildShortcut = 0x02440002u, BuyShortcut = 0x02440003u;
+            if (args.Handled || (args.TriggerCode != BuildShortcut && args.TriggerCode != BuyShortcut) ||
+                (!GameStates.IsLiveState && !NativeBuildBuyStateMatches()) ||
+                Sims3.UI.GameEntry.PuckCommon.OptionsMenuActive) return;
+            var designer = CASCompositorController.Instance;
+            if (designer != null && designer.DesignModeToolActiveOrStarting) return;
+            int mode = args.TriggerCode == BuildShortcut ? 1 : 0;
+            if (OpenBuyFromHud(mode) || sNativeBuyHudQueued) args.Handled = true;
+        }
+#endif
 
         private static void DisableSessionUiButton(WindowBase button)
         {
@@ -311,6 +347,9 @@ namespace TS3MultiplayerObservation
 
         private static void StopSessionUiPolicy()
         {
+#if NATIVE_BUY_TRIAL
+            DetachSessionBuildBuyTriggers();
+#endif
             RestoreSessionCASAgeTick();
             RestoreSessionCASTriggers();
             foreach (KeyValuePair<Button, UIEventHandler<UIButtonClickEventArgs>> pair in sSessionCASAgeOriginalClicks)

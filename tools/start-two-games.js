@@ -20,6 +20,7 @@ async function run(options = {}) {
   try {
     for (let index = 0; index < documentsRoots.length; index++) {
       const profile = createRuntimeProfile(documentsRoots[index], {
+        packageSource: config.packageSource,
         musicSource: config.loadingMusicPackage ? path.resolve(root, config.loadingMusicPackage) : null,
         textSource: config.loadingTextPackage ? path.resolve(root, config.loadingTextPackage) : null,
         screenSource: config.loadingScreenPackage ? path.resolve(root, config.loadingScreenPackage) : null,
@@ -41,11 +42,17 @@ async function run(options = {}) {
       if (index) await Promise.race([delay(20000), games[0].done.then(() => {throw Error('A primeira instancia encerrou antes de iniciar a segunda.');})]);
       const client = clients[index], logFile = path.join(client.documents, 'Electronic Arts/The Sims 3/TS3MultiplayerObservation.log');
       const logStart = fs.existsSync(logFile) ? fs.statSync(logFile).size : 0;
-      const game = launchClient(config, client, {runtimeProfile: profiles[index]}); games.push(game);
-      game.cleanup = game.done.finally(() => {
-        const archived = finishRuntimeProfile(client, profiles[index]);
+      const game = launchClient(config, client, {
+        runtimeProfile: profiles[index],
+        buildDiagnostics: options.buildDiagnostics,
+      }); games.push(game);
+      game.cleanup = game.done.finally(async () => {
+        const archived = finishRuntimeProfile(client, profiles[index], {
+          archiveCrashReports: options.buildDiagnostics,
+        });
         const player = players.find(value => value.pid === game.child.pid);
         if (player && archived) { player.runtimeLogFile = player.logFile; player.logFile = archived; player.logStart = 0; }
+        await require('./action-latency').archive(archived);
       }); game.cleanup.catch(() => {});
       await game.started;
       players.push({id: `player-${client.identity.slot}`, playerId: client.identity.playerId, pid: game.child.pid, documents: client.documents, identityDocuments: client.identityDocuments, logFile, logStart, cache: client.sessionDirectory});

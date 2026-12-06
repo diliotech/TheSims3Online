@@ -19,7 +19,7 @@ async function run() {
   const check = (value, message) => {assert.ok(value, message); ++checks;};
   try {
     for (const computer of ['computer-A', 'computer-B']) {
-      const config = {serverUrl, room: 'isolated', playerName: computer, documents: path.join(folder, computer, 'Documents')};
+      const config = {serverUrl, room: 'isolated', playerName: computer.replace('-', ' '), documents: path.join(folder, computer, 'Documents')};
       clients.push(await prepareNetworkClient(config, {compatibility, cacheRoot: path.join(folder, computer, 'private-cache')}));
     }
     const [a, b] = clients;
@@ -34,6 +34,7 @@ async function run() {
     }
     const env = networkEnvironment(b, {USERPROFILE: 'unused', TS3_TEST_DOCUMENTS: 'old', TS3_TRACE_ONLY: '1'});
     check(env.TS3_MP_PLAYER_ID === 'player-2' && env.TS3_MP_CLIENT_ID === String(b.identity.playerId), 'runtime receives server identity without host role');
+    check(env.TS3_MP_PLAYER_NAME === 'computer B', 'runtime preserves the player display name');
     check(env.TS3_MP_SESSION_DIR === b.sessionDirectory && env.TS3_MP_SERVER_HOST === '127.0.0.1', 'runtime gets private cache and configurable endpoint');
     check(!env.TS3_TRACE_ONLY && env.TS3_TEST_DOCUMENTS === b.documents && env.TS3_MP_DOCUMENTS === b.documents, 'both Documents paths are forced to the current runtime instead of inherited profiles');
     const manifest = fs.readFileSync(path.join(a.sessionDirectory, 'client-manifest.json'), 'utf8');

@@ -37,6 +37,7 @@ const webviewForms = path.join(root, 'release/Microsoft.Web.WebView2.WinForms.dl
 for (const file of [webviewCore, webviewForms]) if (!fs.existsSync(file)) throw Error(`Missing WebView2 SDK assembly: ${file}`);
 const build = spawnSync(compiler, ['/nologo', '/target:winexe', '/platform:anycpu', '/optimize+',
   `/win32icon:${icon}`,
+  `/resource:${path.join(root, 'launcher/strings.txt')},LauncherStrings`,
   '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Web.Extensions.dll',
   `/reference:${webviewCore}`, `/reference:${webviewForms}`, `/out:${output}`,
   path.join(root, 'launcher/WebLauncher.cs')], {cwd: root, encoding: 'utf8'});

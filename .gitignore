@@ -28,6 +28,7 @@ multiplayer.config.json.tmp-*
 *.sims3/
 *.nhd
 *.package
+!probe/resources/NoIntroMaxis.package
 *.mp3
 !release/TS3MultiplayerObservation-v35.package
 !release/TS3MultiplayerLoadingText.package

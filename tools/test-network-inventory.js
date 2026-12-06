@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const {extractMethod} = require('./csharp-method-source');
 const root = path.resolve(__dirname, '..');
 const output = path.join(root, 'artifacts', 'inventory-tests');
 fs.mkdirSync(output, {recursive: true});
@@ -22,11 +23,19 @@ function declaration(marker) {
   }
   throw new Error('Unbalanced production declaration: ' + marker);
 }
+const inventorySource = path.join(root, 'probe', 'NetworkInventory.cs');
+const inventory = fs.readFileSync(inventorySource, 'utf8');
+const stackMethod = inventory.match(/private static readonly MethodInfo sInventoryAddToExplicitStack[^;]+;/);
+if (!stackMethod) throw new Error('Missing production explicit-stack method binding');
 const wire = `using System; using System.Collections.Generic; using System.Globalization; using System.Text;
+using System.Reflection; using Sims3.Gameplay; using Sims3.Gameplay.Interfaces;
 namespace TS3MultiplayerObservation { public partial class Bootstrap {
 private const int WireLimit = 1048576;
 ${declaration('private sealed class WireWriter')}
 ${declaration('private sealed class WireReader')}
+${stackMethod[0]}
+${extractMethod(inventorySource, 'private static bool AddNetworkInventoryItem(')}
+${extractMethod(inventorySource, 'private static void DisposeStagedInventory(')}
 } }
 `;
 const wirePath = path.join(output, 'ProductionWirePrimitives.cs');

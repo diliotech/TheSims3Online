@@ -3,7 +3,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const root = path.resolve(__dirname, '..');
 const output = path.join(root, 'artifacts/ServerDivergenceHarness.exe');
-const sources = ['tools/tests/PlayerStateMonitorHarness.cs', 'tools/tests/ServerDivergenceHarness.cs', 'probe/PlayerStateMonitor.cs', 'probe/ServerDivergence.cs'];
+const sources = ['tools/tests/PlayerStateMonitorHarness.cs', 'tools/tests/ServerDivergenceHarness.cs', 'probe/PlayerStateMonitor.cs', 'probe/ServerDivergence.cs', 'probe/FishingProgress.cs'];
 const build = spawnSync('C:/Windows/Microsoft.NET/Framework/v4.0.30319/csc.exe', ['/nologo', '/unsafe', '/define:SERVER_DIVERGENCE_TEST', '/main:ServerDivergenceProgram', '/out:' + output, ...sources.map(file => path.join(root, file))], {stdio: 'inherit'});
 if (build.error) throw build.error;
 if (build.status !== 0) process.exit(build.status || 1);

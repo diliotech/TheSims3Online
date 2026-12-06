@@ -26,6 +26,9 @@ namespace Sims3.UI
 
 namespace Sims3.SimIFace
 {
+    public static class Gameflow { public enum GameSpeed { Pause, Normal } }
+    public enum ProductVersion { BaseGame=1, EP8=256 }
+    public static class GameUtils { public static ProductVersion GetProductFlags() { return ProductVersion.BaseGame; } }
     public static class World { public static int GetLunarPhase() { return 4; } public static void ForceLunarPhase(int phase) { } }
     public delegate void Function();
     public sealed class OneShotFunctionTask { public OneShotFunctionTask(Function callback) { } }
@@ -114,7 +117,7 @@ namespace Sims3.Gameplay.Utilities
 }
 namespace Sims3.Gameplay
 {
-    public static class Gameflow { public static string CurrentGameSpeed="Normal"; public static bool GameSpeedLocked=true; }
+    public static class Gameflow { public static Sims3.SimIFace.Gameflow.GameSpeed CurrentGameSpeed=Sims3.SimIFace.Gameflow.GameSpeed.Normal; public static bool GameSpeedLocked=true; }
     public sealed class AlarmManager
     {
         public static readonly AlarmManager Global=new AlarmManager();
@@ -149,6 +152,22 @@ namespace TS3MultiplayerObservation
         private static void ResetWireInteractions() { }
         private static void ResetWireLifecycle() { }
         private static void ResetServerDivergence() { ++DivergenceResets; }
+        private static void ResetRoomLighting() { }
+        private static void StopManualDriving() { }
+        private static void ResetDriveCollisionWire() { }
+        private static void PollManualDriveMenus() { }
+        private static void PollDriveParkedPoses() { }
+        private static void PresentDriveCamera() { }
+        private static void StopManualWalk() { }
+        private static void PublishManualWalkStairs() { }
+        static partial void PollLocalManualWalkTrial();
+        private static void FlushReplicatedLotVisibility() { }
+        private static void ResetBuyPlacements() { }
+        private static bool sSessionClockStarted, sBaselinePreparationMode;
+        private static void LockSessionSpeed() { }
+        private static void PollRoomLighting() { }
+        private static void PollBuyPlacements() { }
+        private static void PollBuyPresence() { }
         private static void StopPlayerRecovery() { ModuleStage("Recovery.Stop"); }
         private static void PollServerDivergence() { ModuleStage("Divergence.Poll"); }
         private static void PollPlayerRecovery() { ModuleStage("Recovery.Poll"); }

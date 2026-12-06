@@ -8,6 +8,7 @@ const {wireHash, sha256, wireTokens} = require('./network-artifact-store');
 const {prepareNetworkClient, networkEnvironment, leaveNetworkClient} = require('./network-client');
 const {readResumeIdentity, recordRunningProfile, assertProfileAvailable} = require('./network-recovery-client');
 const {closeLocalServerWhenIdle} = require('./network-launcher');
+const {bridgeIdentity} = require('./direct-link-session');
 const wire = values => values.map(value => {value = String(value); return `${value.length}:${value}`;}).join('');
 
 async function run() {
@@ -21,9 +22,12 @@ async function run() {
   const identityDocuments = config.documents;
   const firstDocuments = path.join(directory, 'runtime-one/Documents'), secondDocuments = path.join(directory, 'runtime-two/Documents');
   let client, resumed, socket, sequence = 0, checks = 0;
+  let reopenedProxy;
   const check = (value, message) => {assert.ok(value, message); ++checks;};
   const revision = count => String((1n << 32n) | BigInt(count));
   try {
+    const invite = {publicUrl: 'https://sample.app.lhr.life/', room: config.room, secret: 'a'.repeat(64)};
+    config.bridgeIdentity = bridgeIdentity(invite);
     client = await prepareNetworkClient(config, {documents: firstDocuments, identityDocuments, compatibility, cacheRoot: path.join(directory, 'cache')});
     const sim = String(0x5453335000000000n + 1n), player = client.identity;
     check(player.incarnation === 1 && !player.restoring, 'first launch has server incarnation');
@@ -64,6 +68,18 @@ async function run() {
     socket.destroy(); await new Promise(resolve => socket.once('close', resolve));
     for (let tries = 0; tries < 100 && !server.room.players[0].retired; ++tries) await new Promise(resolve => setTimeout(resolve, 5));
     check(server.room.players[0].retired, 'disconnect releases the connection');
+    // Reopening an internet invitation creates a new loopback HTTP listener.
+    // Proxy real requests to the same room to exercise the normal JOIN path.
+    reopenedProxy = net.createServer(downstream => {
+      const upstream = net.connect(addresses.http.port, '127.0.0.1');
+      downstream.on('error', () => upstream.destroy()); upstream.on('error', () => downstream.destroy());
+      downstream.on('close', () => upstream.destroy()); downstream.pipe(upstream).pipe(downstream);
+    });
+    await new Promise(resolve => reopenedProxy.listen(0, '127.0.0.1', resolve));
+    config.serverUrl = 'http://127.0.0.1:' + reopenedProxy.address().port;
+    check(readResumeIdentity(config, identityDocuments)?.playerId === player.playerId, 'changed bridge port preserves same player');
+    for (const other of [{...invite, publicUrl: 'https://different.app.lhr.life/'}, {...invite, secret: 'b'.repeat(64)}])
+      check(readResumeIdentity({...config, bridgeIdentity: bridgeIdentity(other)}, identityDocuments) === null, 'another invitation cannot receive the old credential');
     resumed = await prepareNetworkClient(config, {documents: secondDocuments, identityDocuments, compatibility, cacheRoot: path.join(directory, 'cache')});
     check(resumed.identity.slot === player.slot && resumed.identity.playerId === player.playerId, 'resume preserves player identity and slot');
     check(resumed.identity.incarnation === 2 && resumed.identity.restoring, 'resume increments incarnation and requests restoration');
@@ -96,6 +112,6 @@ async function run() {
     await leaveNetworkClient(resumed); await closing;
     check(localClosed, 'local server closes after the last resumed player leaves');
     console.log(`Recovery launcher: ${checks} checks passed; real JOIN/checkpoint/resume across temporary profiles, stable locks, forced redirection and exact managed bootstrap.`);
-  } finally {socket?.destroy(); if (resumed) await leaveNetworkClient(resumed).catch(() => {}); await server.close();}
+  } finally {socket?.destroy(); if (resumed) await leaveNetworkClient(resumed).catch(() => {}); reopenedProxy?.close(); await server.close();}
 }
 run().catch(error => {console.error(error.stack); process.exitCode = 1;});

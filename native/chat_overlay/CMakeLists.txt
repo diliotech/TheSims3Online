@@ -32,6 +32,20 @@ add_library(TS3ChatOverlay SHARED
   src/dllmain.cpp
   src/d3d9_hook.cpp
   src/chat_overlay.cpp
+  src/car_audio.cpp
+  src/drive_visual_pose.cpp
+  src/build_wall_sync.cpp
+  src/build_wallpaper_sync.cpp
+  src/build_roof_sync.cpp
+  src/build_stair_sync.cpp
+  src/build_wall_openings.cpp
+  src/build_floor_sync.cpp
+  src/build_elevation_sync.cpp
+  src/build_basement_sync.cpp
+  src/build_floor_recipes.cpp
+  src/build_terrain_sync.cpp
+  src/build_terrain_paint_sync.cpp
+  src/build_pool_capture.cpp
   src/chat_network.cpp
   src/logger.cpp
   ${imgui_SOURCE_DIR}/imgui.cpp
@@ -55,8 +69,8 @@ target_compile_definitions(TS3ChatOverlay PRIVATE
   _CRT_SECURE_NO_WARNINGS
 )
 
-target_compile_options(TS3ChatOverlay PRIVATE /W4 /EHsc /permissive-)
-target_link_libraries(TS3ChatOverlay PRIVATE d3d9 user32 gdi32 ws2_32 minhook)
+target_compile_options(TS3ChatOverlay PRIVATE /W4 /EHsc /permissive- /utf-8)
+target_link_libraries(TS3ChatOverlay PRIVATE d3d9 user32 gdi32 ws2_32 xaudio2 advapi32 minhook)
 
 set_target_properties(TS3ChatOverlay PROPERTIES
   OUTPUT_NAME "TS3ChatOverlay"

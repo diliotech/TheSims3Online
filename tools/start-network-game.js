@@ -30,7 +30,7 @@ async function run() {
         path.join(root, 'artifacts/baselines/Sunset Valley.sims3') : null}); clients.push(client);
     console.log(`Sala ${config.room}, jogador ${client.identity.slot}, conexao ${client.identity.incarnation}; ${client.identity.restoring ? 'restaurando ultimo estado confirmado' : 'novo jogador'}.`);
     const game = launchClient(config, client, {runtimeProfile});
-    cleanup = game.done.finally(() => finishRuntimeProfile(client, runtimeProfile)); cleanup.catch(() => {});
+    cleanup = game.done.finally(() => require('./action-latency').archive(finishRuntimeProfile(client, runtimeProfile))); cleanup.catch(() => {});
     await game.started;
     console.log(`TS3 iniciado: PID ${game.child.pid}.`);
     await game.done;

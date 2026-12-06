@@ -73,16 +73,18 @@ The first command is read-only and reports the executable and package versions a
 
 ## 3. Compile the DLL and assemble the `.package`
 
-The command below compiles `probe/*.cs` against the extracted DLLs, recompiles the packager from `tools/create-probe-package.cs` and assembles script/XML/NameMap. This is the reproducible path for a clone without the optional NoIntroMaxis asset:
-```powershell
-node .\tools\build-player-spawn-package.js --without-nointro
-Get-FileHash .\artifacts\TS3MultiplayerObservation-v35.package -Algorithm SHA256
-```
-Outputs: `artifacts/TS3MultiplayerObservation.dll`, `artifacts/create-probe-package.exe` and `artifacts/TS3MultiplayerObservation-v35.package`. A previous version of the package is preserved as `.bak` in `artifacts/`. The command without `--without-nointro` adds 14 video resources from the revised local asset `probe/resources/NoIntroMaxis.package`, which does not ship with Git. This cosmetic change is optional for compiling the mod.
+For the single-file Windows player distribution, stage the mod, build the launcher with `node .\scripts\build-launcher.js`, then run `node .\scripts\build-player-installer.js` using x64 Node and Inno Setup 6 (`ISCC_EXE` can point to its compiler). The build writes `artifacts/player-installer/TheSims3OnlineSetup.exe` and includes a private Node runtime. Players can install over the same directory for upgrades. First-time game setup still downloads its pinned third-party components. The launcher's update button checks the latest stable GitHub release for the versioned tag and the asset named `TheSims3OnlineSetup.exe`, verifies its published SHA-256 digest and size, then opens the installer.
+
+The builder compiles the mod against the extracted game assemblies and embeds the fourteen reviewed NoIntroMaxis video replacements. It generates and verifies 23 STBL resources from the mod's translation catalog, with English text for locales awaiting translation. [Catalog and language verification](LOCALIZATION.md)
 ```powershell
 node .\tools\build-player-spawn-package.js
+Get-FileHash .\artifacts\TS3MultiplayerObservation-v35.package -Algorithm SHA256
 ```
-The [prebuilt package](../release/README.md) is **without NoIntro**; rebuilding may produce a different SHA because of compiler identity or timestamps. Do not present a test of one build as evidence for another. For an isolated build, use `--output artifacts\github-build\test.package --without-nointro`. To use the prebuilt package instead of rebuilding it:
+The output is `artifacts/TS3MultiplayerObservation-v35.package`. Stage it for distribution with the command below. Staging verifies all fourteen video resources against the pinned asset.
+```powershell
+node .\tools\stage-public-package.js
+```
+To use the [prebuilt package with NoIntroMaxis](../release/README.md), run:
 
 ```powershell
 New-Item -ItemType Directory -Force .\artifacts | Out-Null
@@ -90,6 +92,8 @@ Copy-Item .\release\TS3MultiplayerObservation-v35.package .\artifacts\TS3Multipl
 ```
 
 ## 4. Prepare the native components
+
+Rebuild the native chat overlay alongside the managed package when changing the follow camera or world collision. On Steam, the overlay supplies the renderer callback and static spatial raycast. Match the server, package and overlay builds before testing car synchronization. [Vehicle build and behavior](MANUAL-DRIVING.md)
 
 The [native release](../release/README.md) includes the bridge, chat overlay, and window layout executable built from this source. Put them in the paths expected by the launcher:
 
@@ -145,7 +149,7 @@ The launcher validates the version, installs or updates bridge/overlay if necess
 
 To return to the existing room, use `Start-TS3-Multiplayer.cmd`. To keep one player open and only reconnect the second one after its instance closes, use `Reconnect-Player-2.cmd`. `Start-TS3-Online.cmd` opens a single client; on separate machines, start `Start-Multiplayer-Server.cmd` on the server computer and configure the clients' `serverUrl`. The default is loopback. For internet experiments, use the protected bridge described above; do not expose the raw event/chat ports publicly.
 
-The baseline save must not be updated during the session. The mod blocks UI saving, Buy/Build mode, Edit Town, and controls that would diverge between clients. When an instance closes, its temporary profile is discarded and its log is archived in the local cache. See [README.md](../README.md) and [synchronization and recovery](SYNCHRONIZATION-AND-RECOVERY.md).
+The baseline save stays unchanged during the session. The mod blocks UI saving, Edit Town, and controls that would diverge between clients. Buy and diagnostic Build use the guarded editor path described in the [Live Buy and Build guide](LIVE-BUILD-BUY.md). When an instance closes, its temporary profile is discarded and its log is archived in the local cache. [Project README](../README.md) · [Synchronization and recovery](SYNCHRONIZATION-AND-RECOVERY.md)
 
 For a new session, `multiplayer.config.json` accepts `openCasWhenNoSavedSim` and `recoverPersonalSim`, both booleans defaulting to `true`. With recovery enabled, a valid saved Sim enters the world directly. If no package exists, the CAS option determines whether a random Sim opens in the customized CAS or enters the world directly. If a saved package fails integrity or CAS-content validation, it is deleted and a random Sim enters the world without CAS. With recovery disabled, the saved package is ignored and the CAS option determines the route. Only completion of the customized CAS writes a personal package. A reconnect to the same session always uses the server checkpoint, regardless of these options.
 

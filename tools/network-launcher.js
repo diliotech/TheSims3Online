@@ -3,6 +3,7 @@ const path = require('node:path');
 const {spawn, execFileSync} = require('node:child_process');
 const {root, request, protocol, fileHash, networkEnvironment, leaveNetworkClient} = require('./network-client');
 const {gameArguments} = require('./game-startup');
+const {readGameLocales} = require('./game-locales');
 const {recordRunningProfile, assertProfileAvailable} = require('./network-recovery-client');
 const {assertSupportedGameVersion} = require('./game-version-policy');
 const personalSim = require('./personal-sim-template');
@@ -20,14 +21,17 @@ function applyPendingPackage(config, documentsRoots) {
   const bin = path.dirname(config.gameExecutable);
   const targets = [
     [path.join(root, 'artifacts/native/TS3RingBridge.asi'), path.join(bin, 'TS3RingBridge.asi')],
-    [path.join(root, 'artifacts/native/TS3ChatOverlay-real.asi'), path.join(bin, 'TS3ChatOverlay.asi')],
+    [config.overlaySource || path.join(root, 'artifacts/native/TS3ChatOverlay-real.asi'), path.join(bin, 'TS3ChatOverlay.asi')],
+    [path.join(root, 'artifacts/native/TS3ChatOverlay-strings.txt'), path.join(bin, 'TS3ChatOverlay-strings.txt')],
     ...documentsRoots.map(documents => [path.join(root, 'artifacts/TS3MultiplayerObservation-v35.package'), path.join(documents, 'Electronic Arts/The Sims 3/Mods/Packages/TS3MultiplayerObservation.package')]),
   ];
   const outdated = targets.some(([source, target]) => fs.existsSync(source) &&
     (!fs.existsSync(target) || !fs.readFileSync(source).equals(fs.readFileSync(target))));
   if (!fs.existsSync(pending) && !outdated) return;
   execFileSync(process.execPath, [path.join(root, 'tools/install-player-spawn.js')], {
-    cwd: root, stdio: 'inherit', env: {...process.env, TS3_GAME_EXE: config.gameExecutable, TS3_MP_INSTALL_PROFILES: JSON.stringify(documentsRoots)},
+    cwd: root, stdio: 'inherit', env: {...process.env, TS3_GAME_EXE: config.gameExecutable,
+      TS3_MP_INSTALL_PROFILES: JSON.stringify(documentsRoots),
+      TS3_MP_OVERLAY_SOURCE: config.overlaySource || ''},
   });
   if (fs.existsSync(pending)) fs.renameSync(pending, `${pending}.applied-${Date.now()}`);
 }
@@ -39,8 +43,9 @@ async function assertRuntimeInstalled(config, documentsRoots) {
   const bin = path.dirname(config.gameExecutable);
   const files = [
     [path.join(root, 'artifacts/native/TS3RingBridge.asi'), path.join(bin, 'TS3RingBridge.asi')],
-    [path.join(root, 'artifacts/native/TS3ChatOverlay-real.asi'), path.join(bin, 'TS3ChatOverlay.asi')],
-    ...documentsRoots.map(documents => [path.join(root, 'artifacts/TS3MultiplayerObservation-v35.package'), path.join(documents, 'Electronic Arts/The Sims 3/Mods/Packages/TS3MultiplayerObservation.package')]),
+    [config.overlaySource || path.join(root, 'artifacts/native/TS3ChatOverlay-real.asi'), path.join(bin, 'TS3ChatOverlay.asi')],
+    [path.join(root, 'artifacts/native/TS3ChatOverlay-strings.txt'), path.join(bin, 'TS3ChatOverlay-strings.txt')],
+    ...documentsRoots.map(documents => [config.packageSource || path.join(root, 'artifacts/TS3MultiplayerObservation-v35.package'), path.join(documents, 'Electronic Arts/The Sims 3/Mods/Packages/TS3MultiplayerObservation.package')]),
   ];
   for (const [source, target] of files) if (!fs.existsSync(target) || await fileHash(source) !== await fileHash(target))
     throw Error(`Componente ausente/desatualizado: ${target}. Instale o pacote multiplayer antes de iniciar.`);
@@ -63,8 +68,14 @@ async function ensureNetworkServer(config, {startLocal = false} = {}) {
   }
 }
 
-function launchClient(config, client, {runtimeProfile, startProcess = spawn} = {}) {
+function launchClient(config, client, {runtimeProfile, startProcess = spawn, buildDiagnostics = false} = {}) {
   assertSupportedGameVersion(config.gameExecutable);
+  const env = networkEnvironment(client);
+  if (buildDiagnostics) env.TS3_MP_LOCAL_BUILD_DIAGNOSTIC = '1';
+  else delete env.TS3_MP_LOCAL_BUILD_DIAGNOSTIC;
+  const locale = (env.TS3_GAME_LOCALE || '').toLowerCase();
+  if (locale && !readGameLocales(config.gameExecutable).includes(locale))
+    throw Error('The selected game language is not declared by this installation: ' + locale);
   if (!runtimeProfile || runtimeProfile.documents !== client.documents || typeof runtimeProfile.verify !== 'function')
     throw Error('Um perfil temporario limpo e obrigatorio para iniciar o multiplayer.');
   runtimeProfile.verify();
@@ -73,9 +84,8 @@ function launchClient(config, client, {runtimeProfile, startProcess = spawn} = {
   const personalSimStartup = personalSim.prepareStartup(client, runtimeProfile.gameDirectory, config);
   if (personalSimStartup.openCas)
     fs.writeFileSync(path.join(runtimeProfile.gameDirectory, 'Library', 'TS3MP-open-cas.flag'), '', {flag: 'wx'});
-  const env = networkEnvironment(client);
   const child = startProcess(config.gameExecutable, gameArguments(client.saveName, {
-    windowed: process.env.TS3_LAUNCHER_FULLSCREEN !== '1'}), {
+    windowed: process.env.TS3_LAUNCHER_FULLSCREEN !== '1', locale}), {
     cwd: path.dirname(config.gameExecutable), env, detached: true, stdio: 'ignore',
     windowsVerbatimArguments: true, argv0: `"${config.gameExecutable}"`,
   });
@@ -84,6 +94,11 @@ function launchClient(config, client, {runtimeProfile, startProcess = spawn} = {
   const stopTemplateWatch = personalSim.watch(client, runtimeProfile.gameDirectory, undefined, {capture: personalSimStartup.openCas});
   done.finally(stopTemplateWatch).catch(() => {});
   started.then(() => {
+    if (process.env.TS3_LAUNCHER_PROGRESS === '1') {
+      const stopStages = require('./launcher-game-stage').watchGameStage(
+        path.join(runtimeProfile.gameDirectory, 'TS3MultiplayerObservation.log'), child.pid);
+      done.finally(stopStages).catch(() => {});
+    }
     const clear = recordRunningProfile(config, client, child.pid);
     done.finally(clear).catch(() => {});
   }).catch(() => {});
@@ -92,16 +107,25 @@ function launchClient(config, client, {runtimeProfile, startProcess = spawn} = {
   return {child, started, done};
 }
 
-function finishRuntimeProfile(client, runtimeProfile) {
+function finishRuntimeProfile(client, runtimeProfile, {archiveCrashReports = false} = {}) {
   const source = path.join(runtimeProfile.gameDirectory, 'TS3MultiplayerObservation.log');
+  const destination = path.join(client.sessionDirectory, 'diagnostics');
   let logFile = null;
   if (fs.existsSync(source)) {
     const info = fs.lstatSync(source);
     if (!info.isFile() || info.isSymbolicLink()) throw Error('Log temporario invalido; perfil preservado para diagnostico.');
-    const destination = path.join(client.sessionDirectory, 'diagnostics');
     fs.mkdirSync(destination, {recursive: true});
     logFile = path.join(destination, 'TS3MultiplayerObservation.log');
     fs.copyFileSync(source, logFile, fs.constants.COPYFILE_EXCL);
+  }
+  if (archiveCrashReports) {
+    const reports = fs.readdirSync(runtimeProfile.gameDirectory, {withFileTypes: true});
+    for (const report of reports) {
+      if (!report.isFile() || !/^xcpt.*\.(?:txt|mdmp)$/i.test(report.name)) continue;
+      fs.mkdirSync(destination, {recursive: true});
+      fs.copyFileSync(path.join(runtimeProfile.gameDirectory, report.name),
+        path.join(destination, report.name), fs.constants.COPYFILE_EXCL);
+    }
   }
   runtimeProfile.dispose();
   return logFile;

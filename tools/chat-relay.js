@@ -94,7 +94,7 @@ function createChatRelay({ host = '127.0.0.1', port = 47638, authenticate = null
   function observeEvent(event) {
     const pid = event.source.split('-')[0];
     const type = event.eventType;
-    if ((type >= 0xffffffa0 && type <= 0xffffffac) || (type >= 0xffffffb1 && type <= 0xffffffb3) || (type >= 0xffffffc0 && type <= 0xffffffc8)) return;
+    if ((type >= 0xffffffa0 && type <= 0xffffffac) || type === 0xffffffae || type === 0xffffffaf || (type >= 0xffffffb1 && type <= 0xffffffb3) || (type >= 0xffffffbc && type <= 0xffffffbf) || (type >= 0xffffffc0 && type <= 0xffffffcb) || (type >= 0xffffffd1 && type <= 0xffffffd6) || type === 0xffffffda || type === 0xffffffdb) return;
     if ((type === 2 || type === 0xfffffff0 || type === 0xffffffde || type === 0xffffffd0) && event.sim !== '0') selectedSims.set(pid, event.sim);
     const peer = clients.get(pid);
     if (!peer) return;

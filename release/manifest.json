@@ -1,8 +1,8 @@
 {
   "file": "release/TS3MultiplayerObservation-v35.package",
-  "bytes": 329082,
-  "sha256": "f0a4e4e8abe7daf323f52e3899177590aabb9de15e6e988c7a6e04230abaf9e6",
-  "source": "artifacts/github-build/TS3MultiplayerObservation-no-nointro.package",
-  "includesNoIntro": false,
-  "scope": "Package compilado do mod sem NoIntro; bridge, overlay, S3MM e save nao incluidos."
+  "bytes": 573811,
+  "sha256": "73d5f718a90661e078f96f932bfa8447f693085dfe093746ac79b0dee867cc01",
+  "source": "artifacts/TS3MultiplayerObservation-v35.package",
+  "includesNoIntro": true,
+  "scope": "Multiplayer mod with all 14 reviewed NoIntroMaxis video replacements and 23 STBL locale tables, with English fallback for untranslated strings."
 }

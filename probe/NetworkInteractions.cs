@@ -13,8 +13,9 @@ namespace TS3MultiplayerObservation
         private sealed class PendingWireAction
         {
             public ulong SimId, SourceId;
-            public string Payload, Claims;
+            public string Payload, Claims, VerifiedPayload;
             public int Attempts;
+            public DateTime MissingRideCarSince;
         }
         private static readonly Queue<PendingWireAction> sWireOutgoing = new Queue<PendingWireAction>();
         private static readonly Dictionary<ulong, bool> sWireCaptureErrors = new Dictionary<ulong, bool>();
@@ -56,6 +57,14 @@ namespace TS3MultiplayerObservation
             // It only resets the actor's local stance/bridge and is not a new
             // player command competing with the social group's Sim claims.
             if (item is Sim.LeaveConversationImmediately) return true;
+#if NATIVE_BUY_TRIAL
+            if (item is NativeBuyTrial
+#if NATIVE_BUILD_TRACE
+                || item is NativeConstructionTrial
+#endif
+                )
+                return IsLocalPlayerSim(actor.SimDescription) && NativeBuyTrial.Allowed(actor, item.Target as Sim);
+#endif
             WireAction lineage = MatchWireMember(actor, item);
             if (lineage != null)
             {
@@ -74,6 +83,7 @@ namespace TS3MultiplayerObservation
                 return false;
             }
             if (item.Cancelled) return false;
+            if (BuyPresenceBlocks(item.Target as Sim)) return false;
             InteractionInstanceParameters entryParameters = item.GetInteractionParameters();
             Log("interaction entry unbound local=" + item.Id + " type=" + item.GetType().FullName +
                 " flags=" + (uint)entryParameters.Flags + " autonomous=" + item.Autonomous +
@@ -166,7 +176,15 @@ namespace TS3MultiplayerObservation
         {
             if (MultiplayerSessionFailed) return;
             if (item is Sim.LeaveConversationImmediately) return;
+#if NATIVE_BUY_TRIAL
+            if (item is NativeBuyTrial
+#if NATIVE_BUILD_TRACE
+                || item is NativeConstructionTrial
+#endif
+                ) return;
+#endif
             if (RejectSessionPhoneInteraction(item, actor)) return;
+            if (BuyPresenceBlocks(item.Target as Sim)) return;
             InteractionInstanceParameters parameters = item.GetInteractionParameters();
             uint flags = (uint)parameters.Flags;
             // Proven children inherit their root above. Unbound interactions
@@ -203,7 +221,7 @@ namespace TS3MultiplayerObservation
             sWireOutgoing.Enqueue(new PendingWireAction { SimId = simId, SourceId = sourceId, Payload = payload });
             sSentChats[item.Id] = true;
             EnableWireTransport(simId, sourceId);
-            Log("rich capture sim=" + simId + " id=" + sourceId + " local=" + item.Id + " definition=" + item.InteractionDefinition.GetType().FullName + " bytes=" + payload.Length);
+            Log("rich capture sim=" + simId + " id=" + sourceId + " tick=" + unchecked((uint)Environment.TickCount) + " local=" + item.Id + " definition=" + item.InteractionDefinition.GetType().FullName + " bytes=" + payload.Length);
         }
 
         private static void FlushWireInteractions()
@@ -244,7 +262,7 @@ namespace TS3MultiplayerObservation
                 if (!PublishShared(RichInteractionCommand, action.SimId, action.SourceId, WireHash(action.Payload)))
                 { sWireOutgoing.Enqueue(action); return; }
                 sWireTransmitted[action.SourceId] = true;
-                Log("rich command sent sim=" + action.SimId + " id=" + action.SourceId + " bytes=" + action.Payload.Length);
+                Log("rich command sent sim=" + action.SimId + " id=" + action.SourceId + " tick=" + unchecked((uint)Environment.TickCount) + " bytes=" + action.Payload.Length);
             }
             catch (Exception ex)
             {
@@ -271,12 +289,13 @@ namespace TS3MultiplayerObservation
                 {
                     sWireCommitted[source] = true;
                     GetWireAction(sim, source).ServerAdmitted = true;
-                    Log("rich command server-committed sim=" + sim + " id=" + source);
+                    Log("rich command server-committed sim=" + sim + " id=" + source + " tick=" + unchecked((uint)Environment.TickCount));
                 }
                 return; // Confirmation releases the original; never create a duplicate Run.
             }
             string key = sim + ":" + source;
             if (sWireRemoteActions.ContainsKey(key) || sWireIncomingKeys.ContainsKey(key)) return;
+            Log("rich command remote-committed sim=" + sim + " id=" + source + " tick=" + unchecked((uint)Environment.TickCount));
             if (sWireIncoming.Count >= 128)
             { FailMultiplayerSession("REPLAY_QUEUE_FULL", "A fila de interacoes recebidas excedeu 128 comandos."); return; }
             if (PlayerNetworkTransportEnabled) GetWireAction(sim, source).ServerAdmitted = true;
@@ -288,6 +307,29 @@ namespace TS3MultiplayerObservation
         private static bool WireCommandReadyToStart(ulong command)
         { return PlayerNetworkTransportEnabled ? sWireCommitted.ContainsKey(command) : sWireTransmitted.ContainsKey(command); }
 
+        private static void ReleaseStoppedWireReplay(PendingWireAction pending)
+        {
+            sWireIncomingKeys.Remove(pending.SimId + ":" + pending.SourceId);
+            ReleaseNetworkInventoryReplay(pending.SimId, pending.SourceId);
+            WireAction action = FindWireAction(pending.SimId, pending.SourceId);
+            // The commit may have been stopped while waiting for its inventory
+            // baseline, before it ever acquired the local group locks.
+            if (action != null && action.ServerAdmitted && action.Released && !action.ServerFinalized)
+                action.DrainQueued = true;
+        }
+
+        private static void DiscardStoppedWireReplays(ulong departedSim)
+        {
+            int pending = sWireIncoming.Count;
+            for (int index = 0; index < pending; ++index)
+            {
+                PendingWireAction action = sWireIncoming.Dequeue();
+                if (action.SimId == departedSim || IsWireActionStopped(action.SimId, action.SourceId))
+                    ReleaseStoppedWireReplay(action);
+                else sWireIncoming.Enqueue(action);
+            }
+        }
+
         private static void ProcessIncomingWireAction()
         {
             if (MultiplayerSessionFailed) return;
@@ -296,23 +338,56 @@ namespace TS3MultiplayerObservation
             ulong sim = action.SimId, source = action.SourceId;
             if (!WireSourceIncarnationCurrent(sim, source) || IsWireActionStopped(sim, source))
             {
-                sWireIncoming.Dequeue(); sWireIncomingKeys.Remove(sim + ":" + source);
-                ReleaseNetworkInventoryReplay(sim, source);
+                ReleaseStoppedWireReplay(sWireIncoming.Dequeue());
                 Log("rich command skipped-terminal sim=" + sim + " id=" + source);
                 return;
             }
             SimDescription description = FindNetworkSim(sim);
             if (description == null || description.CreatedSim == null) return;
             if (!IsNetworkInventoryReadyForReplay(sim, source)) return;
+            try
+            {
+                if (action.VerifiedPayload == null)
+                {
+                    action.VerifiedPayload = ReadInteractionPayloadFile(InteractionPayloadPath(sim, source));
+                    if (WireHash(action.VerifiedPayload) != UInt64.Parse(action.Payload))
+                        throw new InvalidOperationException("interaction payload checksum mismatch");
+                }
+                if (WireRideCarTargetUnavailable(action.VerifiedPayload))
+                {
+                    if (action.MissingRideCarSince == DateTime.MinValue)
+                    {
+                        action.MissingRideCarSince = DateTime.UtcNow;
+                        Log("rich ride car waiting sim=" + sim + " id=" + source);
+                    }
+                    if ((DateTime.UtcNow - action.MissingRideCarSince).TotalSeconds < 15) return;
+                    sWireIncoming.Dequeue(); sWireIncomingKeys.Remove(sim + ":" + source);
+                    ReleaseNetworkInventoryReplay(sim, source);
+                    Log("rich ride car timed out; canceling ride sim=" + sim + " id=" + source);
+                    NotifyWireLifecycle(sim, source, 3, description.CreatedSim);
+                    StopWireGroup(GetWireAction(sim, source), 3);
+                    return;
+                }
+                if (action.MissingRideCarSince != DateTime.MinValue)
+                    Log("rich ride car ready sim=" + sim + " id=" + source + " waitedMs=" +
+                        (int)(DateTime.UtcNow - action.MissingRideCarSince).TotalMilliseconds);
+            }
+            catch (Exception ex)
+            {
+                sWireIncoming.Dequeue(); sWireIncomingKeys.Remove(sim + ":" + source);
+                ReleaseNetworkInventoryReplay(sim, source);
+                Log("rich receive error sim=" + sim + " id=" + source + " " + ex.GetType().Name + " " + ex.Message);
+                FailMultiplayerSession("REPLAY_PAYLOAD", "Falha ao ler/validar a interacao " + source + ": " + ex.GetType().Name + ": " + ex.Message);
+                return;
+            }
             sWireIncoming.Dequeue(); sWireIncomingKeys.Remove(sim + ":" + source);
             try
             {
                 if (IsLocalPlayerSim(description)) return;
                 if (IsWireActionStopped(sim, source)) { Log("rich command skipped-terminal sim=" + sim + " id=" + source); return; }
-                string payload = ReadInteractionPayloadFile(InteractionPayloadPath(sim, source));
-                if (WireHash(payload) != UInt64.Parse(action.Payload)) throw new InvalidOperationException("interaction payload checksum mismatch");
-                if (!ApplyInteractionPayload(sim, source, payload))
-                    FailMultiplayerSession("REPLAY_RECONSTRUCTION", "Nao foi possivel reconstruir/adicionar a interacao recebida " + source + ". Consulte o log para detalhes.");
+                string rejection;
+                if (!ApplyInteractionPayload(sim, source, action.VerifiedPayload, out rejection))
+                    FailMultiplayerSession("REPLAY_RECONSTRUCTION", "Nao foi possivel reconstruir/adicionar a interacao recebida " + source + ": " + rejection);
             }
             catch (Exception ex)
             {

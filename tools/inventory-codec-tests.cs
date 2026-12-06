@@ -1,10 +1,60 @@
 using System;
 using System.Collections.Generic;
+using Sims3.Gameplay;
+using Sims3.Gameplay.Interfaces;
 
 // This executable uses the production InventoryWireCodec.cs unchanged, plus
 // the production WireWriter/Reader extracted by test-network-inventory.js.
 // No TS3 assembly, native game function, save or live process is loaded.
 namespace Sims3.Gameplay.Interfaces { public interface IGameObject { } }
+namespace Sims3.Gameplay
+{
+    public enum InventoryEvent { kInvalidEvent, kStackCreated }
+    public class InventoryOwner
+    {
+        public ulong ObjectId = 1;
+        public bool HasBeenDestroyed;
+        public InventoryComponent InventoryComp = new InventoryComponent();
+    }
+    public class InventoryComponent { public InventoryModel InventoryUIModel; }
+    public class InventoryModel
+    {
+        public Inventory Inventory;
+        public readonly List<uint> InventoryItems = new List<uint>();
+        public int Invalidations;
+        public void ClearInvalidItemStacks() { InventoryItems.Clear(); }
+        public void StackModifiedCallback(uint stack, InventoryEvent kind, IGameObject obj)
+        {
+            if (kind == InventoryEvent.kInvalidEvent) ++Invalidations;
+            else if (!Inventory.Hidden[stack]) InventoryItems.Add(stack);
+        }
+    }
+    public class Inventory
+    {
+        // Models the 1.67 AddInternal purge branch for an unselected/NPC Sim.
+        public int mMaxInventoryCapacity = 3;
+        public bool Npc, Purged, RejectStack;
+        public readonly Dictionary<IGameObject, uint> Items = new Dictionary<IGameObject, uint>();
+        public readonly Dictionary<uint, bool> Hidden = new Dictionary<uint, bool>();
+        public Dictionary<uint, bool> InventoryItems { get { return Hidden; } }
+        public InventoryOwner Owner;
+        // EA Dispose -> DestroyItems clears the shared owner's UI model, even on an empty stage.
+        public void Dispose() { Owner.InventoryComp.InventoryUIModel.ClearInvalidItemStacks(); }
+        public static Inventory ParentInventory(IGameObject obj) { return null; }
+        public bool TryToRemove(IGameObject obj, bool destroy) { return Items.Remove(obj); }
+        public bool Contains(IGameObject obj) { return Items.ContainsKey(obj); }
+        public bool CanAdd(IGameObject obj) { return !Contains(obj) && Items.Count < mMaxInventoryCapacity; }
+        public bool CanAddToStack(IGameObject obj, uint id) { return !RejectStack && Items.ContainsValue(id) && CanAdd(obj); }
+        private uint AddInternal(IGameObject obj, uint stack, bool testPurge)
+        {
+            if (stack == 0) stack = (uint)Items.Count + 100;
+            if (Npc && testPurge) Purged = true;
+            else Items.Add(obj, stack);
+            return stack;
+        }
+        public void SetStackHidden(uint id, bool hidden) { Hidden[id] = hidden; }
+    }
+}
 
 namespace TS3MultiplayerObservation
 {
@@ -13,6 +63,8 @@ namespace TS3MultiplayerObservation
         private const ulong PlayerNetworkBase = 0x5453335000000000UL;
         private sealed class FakeItem : Sims3.Gameplay.Interfaces.IGameObject { public string Name; }
         private static int sAssertions;
+        private static bool InventoryHasInUseItems(Inventory value) { return false; }
+        private static void Log(string message) { }
         private static void Check(bool value, string message)
         { ++sAssertions; if (!value) throw new Exception("ASSERT: " + message); }
         private static void Reject(Action action, string message)
@@ -66,6 +118,32 @@ namespace TS3MultiplayerObservation
 
         public static int Main()
         {
+            Inventory avatar = new Inventory { Npc = true };
+            Dictionary<uint, uint> restoredStacks = new Dictionary<uint, uint>();
+            InventoryReplicaItem fish = Item(30, 8, 0), secondFish = Item(31, 8, 1), otherFish = Item(32, 9, 2);
+            fish.Hidden = secondFish.Hidden = true;
+            Check(AddNetworkInventoryItem(avatar, fish, restoredStacks) && avatar.Contains(fish.Object) && !avatar.Purged,
+                "explicit-stack restore keeps a purgeable item on an NPC avatar or the owner before selection");
+            avatar.RejectStack = true;
+            Reject(delegate { AddNetworkInventoryItem(avatar, secondFish, restoredStacks); }, "native stack compatibility still required");
+            avatar.RejectStack = false;
+            Check(AddNetworkInventoryItem(avatar, secondFish, restoredStacks) && avatar.Items[secondFish.Object] == avatar.Items[fish.Object],
+                "additional purgeable item survives on the same stack");
+            Check(AddNetworkInventoryItem(avatar, otherFish, restoredStacks) && avatar.Items[otherFish.Object] != avatar.Items[fish.Object] &&
+                avatar.Hidden[avatar.Items[fish.Object]] && !avatar.Hidden[avatar.Items[otherFish.Object]], "distinct stacks retain visibility");
+            Reject(delegate { AddNetworkInventoryItem(avatar, Item(33, 11, 3), restoredStacks); }, "new stacks still obey native capacity");
+            InventoryOwner simOwner = new InventoryOwner();
+            Inventory backpack = new Inventory { Owner = simOwner }, stage = new Inventory { Owner = simOwner };
+            InventoryModel model = simOwner.InventoryComp.InventoryUIModel = new InventoryModel { Inventory = backpack };
+            backpack.Hidden.Add(3, true); backpack.Hidden.Add(4, false); backpack.Hidden.Add(5, false);
+            DisposeStagedInventory(stage, backpack);
+            Check(model.InventoryItems.Count == 2 && model.InventoryItems.Contains(4) && model.InventoryItems.Contains(5),
+                "disposing a stage restores book and fish to the real UI alongside the hidden phone stack");
+            DisposeStagedInventory(stage, backpack);
+            Check(model.InventoryItems.Count == 2 && model.Invalidations == 2, "retry restores the UI once without duplicate icons");
+            backpack.Hidden.Clear(); backpack.Hidden.Add(9, true);
+            DisposeStagedInventory(stage, backpack);
+            Check(model.InventoryItems.Count == 0 && model.Invalidations == 3, "hidden-only surviving inventory clears stale icons too");
             InventoryReplicaItem box = Item(10, 5, 2), child = Item(11, 6, 3);
             child.ParentOwner = box.OriginOwner; child.ParentToken = box.Token; child.Hidden = true;
             InventoryManifest manifest = Manifest(box, child);

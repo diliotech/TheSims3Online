@@ -56,12 +56,12 @@ namespace TS3MultiplayerObservation
             if (products != (uint)ProductVersion.BaseGame)
             {
                 Log("baseline preparation refused nativeProductFlags=" + products);
-                StyledNotification.Show(new StyledNotification.Format("Preparacao recusada: expansoes ativas. Nao salve este mundo como base multiplayer.", StyledNotification.NotificationStyle.kGameMessageNegative));
+                StyledNotification.Show(new StyledNotification.Format(ModText("Base.ActiveExpansions"), StyledNotification.NotificationStyle.kGameMessageNegative));
                 return;
             }
             sBaselinePreparationMode = true;
             Log("baseline preparation ready nativeProductFlags=" + products + "; select a temporary household in Live mode");
-            StyledNotification.Show(new StyledNotification.Format("Jogo base confirmado. Entre com uma familia provisoria; a limpeza sera automatica.", StyledNotification.NotificationStyle.kGameMessagePositive));
+            StyledNotification.Show(new StyledNotification.Format(ModText("Base.Ready"), StyledNotification.NotificationStyle.kGameMessagePositive));
         }
 
         private static void StopBaselinePreparation()
@@ -508,7 +508,7 @@ namespace TS3MultiplayerObservation
             {
                 sBaselinePreparationReady = true;
                 Log("baseline preparation cleanup complete; save as a new game, then close normally");
-                StyledNotification.Show(new StyledNotification.Format("Limpeza concluida. Salve como um novo jogo e feche normalmente.", StyledNotification.NotificationStyle.kGameMessagePositive));
+                StyledNotification.Show(new StyledNotification.Format(ModText("Base.Cleaned"), StyledNotification.NotificationStyle.kGameMessagePositive));
             }
             if (sDeadWorldCycle == 1 || sDeadWorldDescriptionsRemoved != 0 || sDeadWorldActorsRemoved != 0 ||
                 sDeadWorldHouseholdsRemoved != 0 || sDeadWorldHasRemainders || sDeadWorldCycle % 20 == 0)

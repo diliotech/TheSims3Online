@@ -15,7 +15,7 @@ async function run() {
     write(config.gameExecutable, 'inert executable fixture; never executed');
     write(sku, 'GameVersion = 1.67.2.024037\r\nCode:0.Steam-0.0.32\r\n');
     const base = await computeCompatibility(config);
-    check(base.gameversion === 'steam:1.67.2.024037:0.Steam-0.0.32', 'handshake identifies the supported build');
+    check(base.gameversion === '1.67.2.024037', 'handshake identifies the build independently of the storefront');
     check(base.contentmode === 'base-only-clean-profile-v1', 'handshake requires base game and clean runtime policy');
     write(path.join(directory, 'EP01/Game/Bin/skuversion.txt'), 'Installed expansion A');
     write(path.join(directory, 'SP03/Game/Bin/skuversion.txt'), 'Installed stuff pack B');

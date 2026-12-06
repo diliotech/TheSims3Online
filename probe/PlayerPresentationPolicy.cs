@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using Sims3.Gameplay.Abstracts;
 using Sims3.Gameplay.Actors;
 using Sims3.Gameplay.ActorSystems;
 using Sims3.Gameplay.Autonomy;
 using Sims3.Gameplay.CAS;
 using Sims3.Gameplay.Interactions;
+using Sims3.Gameplay.Interfaces;
 using Sims3.Gameplay.ThoughtBalloons;
 using Sims3.SimIFace;
 
@@ -17,6 +19,8 @@ namespace TS3MultiplayerObservation
         private const ulong PresentationBalloonBlocker = 0x5453335050520000UL;
         private static readonly Dictionary<Sim, PresentationState> sPlayerPresentation = new Dictionary<Sim, PresentationState>();
         private static readonly Dictionary<string, FieldInfo> sPresentationFields = new Dictionary<string, FieldInfo>();
+        private static readonly Dictionary<FieldInfo, object> sIdleTuning = new Dictionary<FieldInfo, object>();
+        private static readonly Dictionary<FieldInfo, object> sMutedIdleTuning = new Dictionary<FieldInfo, object>();
         private sealed class PresentationState
         {
             public Sim Sim;
@@ -31,7 +35,11 @@ namespace TS3MultiplayerObservation
             public object OriginalOverlay;
             public bool OverlayOwned;
             public StateMachineClient StandingMachine;
-            public bool StandingCallbackOwned;
+            public bool StandingCallbackOwned, CustomIdleCallbackOwned, DynamicIdleCallbackOwned;
+            public StateMachineClient SeatedMachine;
+            public SittingPosture SeatedPosture;
+            public string SeatedFacialState;
+            public bool SeatedCallbackOwned;
             public InteractionQueue Queue;
             public InteractionQueue.QueueChangedCallback QueueCallback;
             public readonly Dictionary<TimedIdleAnimationTrack, float[]> Timers = new Dictionary<TimedIdleAnimationTrack, float[]>();
@@ -57,7 +65,12 @@ namespace TS3MultiplayerObservation
             if (!PlayerModeEnabled) return;
             bool first = !sPlayerPresentationStarted;
             sPlayerPresentationStarted = true;
-            if (first) Log("player presentation enabled balloons=blocked idle-reactions=off manual-animations=preserved breathing=preserved");
+            if (first)
+            {
+                try { MuteIdleTuning(); }
+                catch (Exception ex) { RestoreIdleTuning(); SessionPolicyError("player-presentation-tuning", ex); }
+                Log("player presentation enabled balloons=blocked idle-reactions=off manual-animations=preserved breathing=preserved");
+            }
             EnforcePlayerPresentationPolicy();
         }
 
@@ -66,6 +79,33 @@ namespace TS3MultiplayerObservation
             sPlayerPresentationStarted = false;
             foreach (PresentationState state in new List<PresentationState>(sPlayerPresentation.Values)) ReleasePlayerPresentation(state);
             sPlayerPresentation.Clear();
+            RestoreIdleTuning();
+        }
+
+        private static void MuteIdleTuning()
+        {
+            // Zero the random posture/facial choices. Distress scheduling also
+            // reads its own idle tables directly, without checking these odds.
+            foreach (string name in new[] { "kStandingIdleChance", "kSeatedIdleChance", "kMoodIdleChance",
+                "kBuffIdleChance", "kTraitIdleChance", "kFacialMoodIdleChance", "kFacialBuffIdleChance",
+                "kFacialTraitIdleChance", "sMoodIdleAnimations", "sTraitIdleAnimations", "sBuffIdleAnimations" })
+            {
+                FieldInfo field = typeof(IdleManager).GetField(name, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                if (field == null) throw new MissingFieldException(typeof(IdleManager).FullName, name);
+                object muted = Activator.CreateInstance(field.FieldType);
+                sIdleTuning.Add(field, field.GetValue(null));
+                sMutedIdleTuning.Add(field, muted);
+                field.SetValue(null, muted);
+            }
+        }
+
+        private static void RestoreIdleTuning()
+        {
+            foreach (KeyValuePair<FieldInfo, object> entry in sIdleTuning)
+                if (Object.Equals(entry.Key.GetValue(null), sMutedIdleTuning[entry.Key]))
+                    entry.Key.SetValue(null, entry.Value);
+            sIdleTuning.Clear();
+            sMutedIdleTuning.Clear();
         }
 
         private static bool PresentationMustPreserveCommand(Sim sim)
@@ -115,8 +155,11 @@ namespace TS3MultiplayerObservation
                         }
                         ObservePresentationQueue(state);
                         SuppressPlayerBalloons(state);
-                        if (PresentationMustPreserveCommand(sim)) ReleaseQuietPlayerPresentation(state);
+                        bool command = PresentationMustPreserveCommand(sim);
+                        bool enteringQuiet = !state.Quiet && !command;
+                        if (command) ReleaseQuietPlayerPresentation(state);
                         else SuppressQuietPlayerPresentation(state);
+                        SuppressIdleCallbacks(state, !command, enteringQuiet);
                     }
                     catch (Exception ex) { SessionPolicyError("player-presentation:" + player.Key, ex); }
                 }
@@ -186,8 +229,11 @@ namespace TS3MultiplayerObservation
             {
                 if (!state.UniqueOwned) { state.OriginalUnique = state.Idle.DisallowUniqueIdleAnimations; state.UniqueOwned = true; }
                 state.Idle.DisallowUniqueIdleAnimations = true;
-                state.Idle.StopFacialIdle(false); // Stops only EA's random facial controller.
+                // EA uses separate controllers for random facial clips and facial Jazz.
+                state.Idle.StopFacialIdle(false);
+                state.Idle.StopFacialIdle(true);
                 state.Idle.StopIdleSound();
+                if (state.Idle.IsCrying) state.Idle.StopCrying(state.Idle.cryingCauses);
                 ClearPresentationIdleTracks(state);
             }
             state.Look = sim.LookAtManager;
@@ -200,16 +246,48 @@ namespace TS3MultiplayerObservation
                 if (entering) state.Overlay.StopAllOverlays();
                 state.Overlay.UpdateInteractionFreeParts(AwarenessLevel.OverlayNone);
             }
+            if (entering) Log("player presentation quiet sim=" + NetworkSimId(sim.SimDescription) + " balloons=blocked lookats=off unique-idles=off overlays=blocked base-pose=EA-neutral");
+        }
+
+        private static void SuppressIdleCallbacks(PresentationState state, bool quiet, bool enteringQuiet)
+        {
+            Sim sim = state.Sim;
             Sim.StandingPosture standing = sim.Standing as Sim.StandingPosture;
             StateMachineClient machine = standing == null || sim.Posture != standing ? null : standing.CurrentStateMachine;
-            if (state.StandingMachine != machine) RestorePresentationStandingCallback(state);
+            bool standingChanged = state.StandingMachine != machine;
+            if (standingChanged) RestorePresentationStandingCallbacks(state);
             if (machine != null)
             {
                 state.StandingMachine = machine;
-                if (machine.RemoveEventHandler(new SacsEventHandler(sim.ChooseStandingIdle))) state.StandingCallbackOwned = true;
-                if (entering) standing.SetDefaultIdleAnim();
+                bool removed = machine.RemoveEventHandler(new SacsEventHandler(sim.ChooseStandingIdle));
+                if (removed) state.StandingCallbackOwned = true;
+                // custom_idle can enqueue a hidden autonomous interaction by itself.
+                if (machine.RemoveEventHandler(new SacsEventHandler(sim.PlayCustomIdle))) state.CustomIdleCallbackOwned = true;
+                // Dynamic idle can restart facial animation and change the overlay mask.
+                if (machine.RemoveEventHandler(new SacsEventHandler(sim.PlayDynamicIdle))) state.DynamicIdleCallbackOwned = true;
+                if (quiet && (enteringQuiet || standingChanged || removed)) standing.SetDefaultIdleAnim();
             }
-            if (entering) Log("player presentation quiet sim=" + NetworkSimId(sim.SimDescription) + " balloons=blocked lookats=off unique-idles=off overlays=blocked base-pose=EA-neutral");
+            SuppressSeatedPlayerIdle(state);
+        }
+
+        private static void SuppressSeatedPlayerIdle(PresentationState state)
+        {
+            SittingPosture sitting = state.Sim.Posture as SittingPosture;
+            StateMachineClient machine = sitting == null ? null : sitting.CurrentStateMachine;
+            if (state.SeatedPosture != sitting || state.SeatedMachine != machine) RestorePresentationSeatedCallbacks(state);
+            if (machine == null) return;
+
+            state.SeatedPosture = sitting;
+            state.SeatedMachine = machine;
+            if (machine.RemoveEventHandler(new SacsEventHandler(state.Sim.ChooseSeatedIdle))) state.SeatedCallbackOwned = true;
+            // EA registers this handler on the particular seat's base idle state.
+            // Leave the state itself installed so the Sim remains seated.
+            GameObject seatObject = sitting.Container as GameObject;
+            ISittable seat = seatObject == null ? null : SittingHelpers.CastToSittable(seatObject);
+            if (seat == null) return;
+            string idleState = seat.GetIdleStateName(state.Sim);
+            if (!string.IsNullOrEmpty(idleState) && machine.RemoveEventHandler(new SacsEventHandler(sitting.TriggerFacialIdle)))
+                state.SeatedFacialState = idleState;
         }
 
         private static void ClearPresentationIdleTracks(PresentationState state)
@@ -233,16 +311,39 @@ namespace TS3MultiplayerObservation
             }
         }
 
-        private static void RestorePresentationStandingCallback(PresentationState state)
+        private static void RestorePresentationStandingCallbacks(PresentationState state)
         {
-            if (state.StandingMachine != null && state.StandingCallbackOwned && !state.Sim.HasBeenDestroyed && state.Sim.InWorld)
-                state.StandingMachine.AddPersistentStateEnteredEventHandler("standing_idle", new SacsEventHandler(state.Sim.ChooseStandingIdle));
-            state.StandingMachine = null; state.StandingCallbackOwned = false;
+            if (state.StandingMachine != null && !state.Sim.HasBeenDestroyed && state.Sim.InWorld)
+            {
+                if (state.StandingCallbackOwned)
+                    state.StandingMachine.AddPersistentStateEnteredEventHandler("standing_idle", new SacsEventHandler(state.Sim.ChooseStandingIdle));
+                if (state.CustomIdleCallbackOwned)
+                    state.StandingMachine.AddPersistentStateEnteredEventHandler("custom_idle", new SacsEventHandler(state.Sim.PlayCustomIdle));
+                if (state.DynamicIdleCallbackOwned)
+                    state.StandingMachine.AddPersistentStateEnteredEventHandler("dynamic_idle", new SacsEventHandler(state.Sim.PlayDynamicIdle));
+            }
+            state.StandingMachine = null;
+            state.StandingCallbackOwned = state.CustomIdleCallbackOwned = state.DynamicIdleCallbackOwned = false;
+        }
+
+        private static void RestorePresentationSeatedCallbacks(PresentationState state)
+        {
+            if (state.SeatedMachine != null && !state.Sim.HasBeenDestroyed && state.Sim.InWorld &&
+                state.SeatedPosture.CurrentStateMachine == state.SeatedMachine)
+            {
+                if (state.SeatedCallbackOwned)
+                    state.SeatedMachine.AddPersistentStateEnteredEventHandler("DynamicIdle", new SacsEventHandler(state.Sim.ChooseSeatedIdle));
+                if (state.SeatedFacialState != null)
+                    state.SeatedMachine.AddPersistentStateEnteredEventHandler(state.SeatedFacialState, new SacsEventHandler(state.SeatedPosture.TriggerFacialIdle));
+            }
+            state.SeatedMachine = null;
+            state.SeatedPosture = null;
+            state.SeatedCallbackOwned = false;
+            state.SeatedFacialState = null;
         }
 
         private static void ReleaseQuietPlayerPresentation(PresentationState state)
         {
-            RestorePresentationStandingCallback(state);
             if (state.UniqueOwned && state.Idle != null && state.Idle.DisallowUniqueIdleAnimations) state.Idle.DisallowUniqueIdleAnimations = state.OriginalUnique;
             if (state.LookOwned && state.Look != null && !state.Look.IsEnabled) state.Look.EnableLookAts();
             if (state.OverlayOwned && state.Overlay != null)
@@ -271,7 +372,12 @@ namespace TS3MultiplayerObservation
 
         private static void ReleasePlayerPresentation(PresentationState state)
         {
-            try { ReleaseQuietPlayerPresentation(state); }
+            try
+            {
+                RestorePresentationStandingCallbacks(state);
+                RestorePresentationSeatedCallbacks(state);
+                ReleaseQuietPlayerPresentation(state);
+            }
             catch (Exception ex) { SessionPolicyError("player-presentation-release", ex); }
             try { ReleasePlayerBalloons(state); }
             catch (Exception ex) { SessionPolicyError("player-presentation-balloons-release", ex); }

@@ -39,6 +39,8 @@ h1 { margin: 0 0 7px; color: white; font-size: 31px; font-weight: 750; letter-sp
 .check[data-state="missing"] i, .check[data-state="unsupported"] i, .check[data-state="error"] i, .check[data-state="offline"] i { background: #ff6d98; }
 .select-game { margin-top: 7px; padding: 3px 0; border: 0; color: #e2b5ff; background: none; font-size: 11px; font-weight: 700; text-decoration: underline; }
 .identity { margin-top: 18px; }
+.game-language { margin-top: 12px; }
+.game-language select { width: 100%; min-height: 38px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; font: inherit; color: white; background: var(--field); color-scheme: dark; }
 .validation { margin-top: 7px; color: #ffb7d2; font-size: 11px; line-height: 1.35; }
 .tabs { display: flex; gap: 5px; margin-top: 16px; padding: 4px; height: 45px; border-radius: 12px; background: rgba(7,8,27,.49); }
 .tab { flex: 1; min-width: 0; border: 0; border-radius: 9px; background: transparent; color: #c9c3d9; font-size: 11px; font-weight: 800; }
@@ -77,7 +79,7 @@ input[readonly] { color: #e7dff4; font-size: 12px; }
 .virtual-ip-field label { margin-bottom: 6px; }
 .visibility-button { display: block; width: 100%; min-height: 38px; margin-top: 10px; border: 1px solid rgba(226,181,255,.38); border-radius: 9px; color: #f0d6ff; background: rgba(96,58,127,.35); font-size: 12px; font-weight: 800; }
 .visibility-button:hover:not(:disabled) { background: rgba(116,69,155,.54); }
-.launcher-footer { position: absolute; z-index: 2; right: 54px; bottom: 10px; }
+.launcher-footer { position: absolute; z-index: 2; right: 54px; bottom: 10px; display: flex; gap: 8px; }
 .test-button { display: flex; align-items: center; gap: 7px; min-height: 28px; padding: 4px 9px; border: 1px solid rgba(255,255,255,.18); border-radius: 7px; color: #e7ddf2; background: rgba(8,11,31,.62); font-size: 10px; font-weight: 750; }
 .test-button svg { flex: none; width: 14px; height: 14px; }
 .test-button:hover:not(:disabled) { background: rgba(84,66,111,.55); }

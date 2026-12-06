@@ -111,11 +111,23 @@ namespace Sims3.Gameplay.ActorSystems
     {
         public readonly List<InteractionInstance> InteractionList=new List<InteractionInstance>();
         public readonly List<ulong> Stops=new List<ulong>();
+        private readonly Stack<InteractionInstance> mRunningInteractions=new Stack<InteractionInstance>();
         public InteractionInstance RunningInteraction, TransitionInteraction;
         public Action QueueChanged;
         public bool HoldRunning;
         public bool IsRunning(InteractionInstance item,bool includeHead)
-        { return RunningInteraction==item || (includeHead && InteractionList.Count>0 && InteractionList[0]==item); }
+        { return RunningInteraction==item || mRunningInteractions.Contains(item) || (includeHead && InteractionList.Count>0 && InteractionList[0]==item); }
+        public void PushRunningInteraction(InteractionInstance item)
+        {
+            InteractionList.Remove(item);
+            mRunningInteractions.Push(item);
+            RunningInteraction=item;
+        }
+        public void PopRunningInteraction()
+        {
+            mRunningInteractions.Pop();
+            RunningInteraction=mRunningInteractions.Count==0 ? null : mRunningInteractions.Peek();
+        }
         public bool CancelInteraction(ulong id,ExitReason reason)
         {
             InteractionInstance item=InteractionList.Find(delegate(InteractionInstance entry) { return entry.Id==id; });
@@ -138,6 +150,9 @@ namespace TS3MultiplayerObservation
     public partial class Bootstrap
     {
         private sealed class StoredObject : IGameObject { }
+        private sealed class LiveBuy : InteractionInstance { public ulong PurchaseLot = 0; }
+        private const ulong LiveBuyObjectMask = 0x000000ffffffffffUL;
+        private static bool BuyPresenceBlocks(Sim target) { return false; }
         private const ulong PlayerNetworkBase=0x5453335000000000;
         private static bool PlayerModeEnabled=true, sNetworkWorldReady=true;
         private static bool PlayerNetworkTransportEnabled;
@@ -145,6 +160,7 @@ namespace TS3MultiplayerObservation
         private static bool EnsurePlayerRecoveryReady() { return true; }
         private static int RecoveryCheckpointRequests;
         private static void RequestPlayerRecoveryCheckpoint() { ++RecoveryCheckpointRequests; }
+        private static void ObservePlayerProfiles(string phase, ulong source, ulong id, ulong order) { }
         private static readonly Dictionary<int,ulong> FixtureIncarnations=new Dictionary<int,ulong>();
         private static ulong PlayerIncarnation(int slot) { ulong result;return FixtureIncarnations.TryGetValue(slot,out result)?result:0; }
         private static ulong EpochRevision(ulong local) { if(local>UInt32.MaxValue)throw new InvalidOperationException("epoch overflow");return (PlayerIncarnation(sPlayerSlot)<<32)|local; }
@@ -244,6 +260,9 @@ namespace TS3MultiplayerObservation
         private static ulong WireHash(string payload) { return 1; }
         private static bool ApplyInteractionPayload(ulong sim,ulong id,string payload)
         { ++Applied;if(ThrowApply)throw new InvalidOperationException("fixture reconstruction failure");if(ApplyAction!=null)ApplyAction(sim,id);return ApplyAccepted; }
+        private static bool ApplyInteractionPayload(ulong sim,ulong id,string payload,out string rejection)
+        { rejection=ApplyAccepted?null:"fixture reconstruction rejected";return ApplyInteractionPayload(sim,id,payload); }
+        private static bool WireRideCarTargetUnavailable(string payload) { return false; }
         private static void Require(bool value,string message) { ++Assertions;if(!value) throw new Exception(message); }
         private static Sim Fresh(int slot)
         {
@@ -371,6 +390,26 @@ namespace TS3MultiplayerObservation
             remote.InteractionQueue.InteractionList.Remove(root); remote.InteractionQueue.RunningInteraction=root;
             ReceiveWireLifecycle(NetworkSimId(remote.SimDescription),90,(1UL<<32)|4);
             Require(root.Cancelled && remote.ExitReason==ExitReason.UserCanceled,"stack-only member must get exact exit reason");
+
+            owner=Fresh(1); remote=Fresh(2); Reset(owner,remote); root=Item(remote,1151,1151); Track(remote,root,95);
+            InteractionInstance nested=Item(remote,1152,1152), queuedChild=Item(remote,1153,1151);
+            unrelated=Item(remote,1154,1154);
+            remote.InteractionQueue.PushRunningInteraction(root);
+            remote.InteractionQueue.PushRunningInteraction(nested);
+            remote.CurrentInteraction=nested;
+            ReceiveWireLifecycle(NetworkSimId(remote.SimDescription),95,(1UL<<32)|4);
+            Require(root.Cancelled && nested.Cancelled && queuedChild.Cancelled,
+                "cancellation discovers hidden root, unobserved nested run in another group, and queued continuation");
+            Require(!unrelated.Cancelled, "a separate queued command must survive compound cancellation");
+            Passes(5);
+            Require(WirePositionLocked(NetworkSimId(remote.SimDescription)),
+                "a hidden running member must hold the claim until the stack unwinds");
+            remote.CurrentInteraction=null;
+            remote.InteractionQueue.PopRunningInteraction();
+            remote.InteractionQueue.PopRunningInteraction();
+            Passes(3);
+            Require(!WirePositionLocked(NetworkSimId(remote.SimDescription)),
+                "compound cancellation releases the claim once the stack has unwound");
 
             owner=Fresh(1); remote=Fresh(2); Reset(owner,remote); root=Item(remote,1201,1201); Track(remote,root,100);
             StartAndRun(root); remote.InteractionQueue.RunningInteraction=null;
@@ -767,6 +806,28 @@ namespace TS3MultiplayerObservation
             Finish(root,true);Passes(2);Require(SentDrained.Count==0,"local drain receipt must respect empty-pass stabilization");
             Passes(1);Require(SentDrained.Count==1&&FindWireAction(remoteId,remoteSource).Released,"drain receipt follows local cleanup and lock release");
             Passes(4);Require(SentDrained.Count==1,"repeated empty polls cannot duplicate drain receipt");
+            // A forced cancellation can remove the queue member before its
+            // yielding vehicle exit finishes. The server must keep the claim.
+            owner=Fresh(1);remote=Fresh(2);Reset(owner,remote);PlayerNetworkTransportEnabled=true;
+            remoteId=NetworkSimId(remote.SimDescription);remoteSource=4704;
+            root=Item(remote,4704,4704);Track(remote,root,remoteSource);
+            WireAction driveExit=FindWireAction(remoteId,remoteSource);
+            driveExit.ServerAdmitted=true;driveExit.DriveExitPending=true;
+            Finish(root,false);Passes(6);
+            Require(SentDrained.Count==0&&!driveExit.Released&&WirePositionLocked(remoteId),
+                "pending GetOut retains the claim and suppresses DRAIN after queue removal");
+            driveExit.DriveExitPending=false;Passes(2);
+            Require(SentDrained.Count==0,"completed GetOut still respects empty-pass stabilization");
+            Passes(1);
+            Require(SentDrained.Count==1&&driveExit.Released&&!WirePositionLocked(remoteId),
+                "finished GetOut releases the claim and publishes exactly one DRAIN");
+            Passes(3);Require(SentDrained.Count==1,"finished GetOut does not publish duplicate DRAIN");
+
+            owner=Fresh(1);remote=Fresh(2);Reset(owner,remote);PlayerNetworkTransportEnabled=true;FixtureIncarnations[2]=1;
+            remoteSource=(1UL<<32)|4701;remoteId=NetworkSimId(remote.SimDescription);
+            root=Item(remote,4701,4701);Track(remote,root,remoteSource);FindWireAction(remoteId,remoteSource).ServerAdmitted=true;
+            Require(StartAndRun(root),"admitted replica restarts for finality checks");
+            ReceiveWireLifecycle(remoteId,remoteSource,(2UL<<32)|2);Finish(root,true);Passes(3);
             child=Item(remote,4702,4701);child.Flags=InteractionFlags.Continuation;ObserveWireQueue(remote);
             Require(StartAndRun(child)&&!child.Cancelled,"owner hint alone still permits proven native continuations before server finality");
             ReceiveServerActionFinalized(remoteId,remoteSource,88);
@@ -825,6 +886,25 @@ namespace TS3MultiplayerObservation
             ReceiveWireLifecycle(NetworkSimId(remote.SimDescription),5021,(2UL<<32)|4);
             Require(root.Cancelled&&remote.ExitReason==ExitReason.UserCanceled,
                 "remote cancellation stops a social member retained only as CurrentInteraction");
+
+            owner=Fresh(1);remote=Fresh(2);Reset(owner,remote);
+            root=Item(remote,5022,5022);Track(remote,root,5022);
+            socialB=new Sims3.Gameplay.Socializing.SocialInteractionB
+                { Id=5023,GroupId=5023,InstanceActor=owner,Cancelled=true,CancelledReason=ExitReason.HigherPriorityNext };
+            root.LinkedInteractionInstance=socialB;socialB.LinkedInteractionInstance=root;
+            owner.CurrentInteraction=socialB;
+            ReceiveWireLifecycle(NetworkSimId(remote.SimDescription),5022,4);
+            Require(root.Cancelled&&(owner.ExitReason&ExitReason.UserCanceled)!=ExitReason.None&&
+                FindWireAction(NetworkSimId(remote.SimDescription),5022).Members.Count==2,
+                "terminal cancellation discovers a late SocialB and signals it even if EA has already marked it cancelled");
+
+            owner=Fresh(1);remote=Fresh(2);Reset(owner,remote);PlayerNetworkTransportEnabled=true;InventoryReady=false;
+            remoteId=NetworkSimId(remote.SimDescription);remoteSource=5024;
+            ReceiveWireInteraction(remoteId,remoteSource,1);
+            ReceiveWireLifecycle(remoteId,remoteSource,3);
+            DiscardStoppedWireReplays(remoteId);Passes(3);
+            Require(Applied==0&&InventoryPins.Count==0&&SentDrained.Count==1&&Count(3)==0,
+                "dropping a terminal commit before construction releases its inventory pin and acknowledges drain once");
 
             owner=Fresh(1);Reset(owner);root=Item(owner,5031,5031);Track(owner,root,5031);
             owner.CurrentInteraction=root;Finish(root,true);Passes(3);

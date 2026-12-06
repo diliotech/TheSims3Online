@@ -1,11 +1,13 @@
 # TheSims3Online launcher
 
+The local Windows player installer includes the launcher and a private Node runtime. Its updater checks the latest stable release and verifies the installer before opening it. Reinstalling in the same directory preserves the room files and personal CAS model. Five startup stages are reported by each game process, ending with the server's readiness confirmation.
+
 The official Windows entry point is `release/TheSims3OnlineLauncher.exe`. It is a small .NET Framework Windows Forms shell with an HTML/CSS interface rendered by the shared Microsoft WebView2 Runtime. It is not Electron. Run it from the repository layout; it needs `launcher/`, `tools/`, `assets/launcher/`, `release/`, the bundled baseline and Node.js. If WebView2 Runtime is absent on a supported Windows 10/11 installation, the launcher downloads Microsoft's Evergreen installer for the current user.
 
 ## What the player sees
 
 - The supplied neighborhood background, logo and blue/green icon; the icon is also embedded in the executable and shown at the top of `README.md`.
-- Windows language selection for English, Brazilian Portuguese or Spanish. All visible launcher text lives in `launcher/strings.txt`; edits require a restart. `node .\scripts\build-launcher.js` checks that all three languages contain the same keys.
+- The launcher selects English, Brazilian Portuguese or Spanish from Windows or its explicit language override. The in-game chat overlay and native error dialogs use the game locale. **Game language** is a separate setting under the player name. It lists the locales declared by the selected installation in `Game/Bin/Default.ini`. Choose one before Play, Host or the two-window test. The launcher remembers the selection and uses the installed default if the selected installation does not list it. Both test windows receive the same choice. [Localization and edition support](LOCALIZATION.md)
 - One player name across **Play**, **Host** and **Rooms**, with the same 2–24 character Latin-letter/digit and single-space rule in the UI and launcher. The name is stored under `%LOCALAPPDATA%\TheSims3Online`.
 - A Steam 1.67/base-game check at startup, a picker for `TS3W.exe` when needed, a 30-second internet status check, setup on first use, and an error panel with a copy button. The setup checks the bundled save and installed components.
 - A game-running overlay. **End Game** first requests a normal close of the exact `TS3W.exe` processes started by this session. After five seconds, it terminates any of those recorded processes still running. The launcher checks the process name and original start time before either action, so a reused PID cannot target an unrelated process. The overlay clears after the session exits. The force fallback can discard progress in the temporary multiplayer session. The button was tested with two local game instances on 29 November 2026: both processes exited and the overlay cleared.

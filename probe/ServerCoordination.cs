@@ -66,6 +66,10 @@ namespace TS3MultiplayerObservation
             if (interaction != null)
             {
                 AddWireObjectClaims(claims, interaction.Target);
+                LiveBuy purchase = interaction as LiveBuy;
+                if (purchase != null)
+                    AddWireResourceClaim(claims, "object", 0x54534c0000000000UL |
+                        (purchase.PurchaseLot & LiveBuyObjectMask));
                 if (interaction.SelectedObjects != null)
                     foreach (object selected in interaction.SelectedObjects)
                     {
@@ -91,21 +95,11 @@ namespace TS3MultiplayerObservation
             WireAction action = FindWireAction(sim, source);
             if (!WireSourceIncarnationCurrent(sim, source) || (action != null && action.ServerFinalized))
             {
-                if (action != null) StopFinalizedWireMember(action, interaction);
+                if (action != null) StopWireMember(interaction, ExitReason.CanceledByScript, true);
                 Log("rich continuation blocked after server finalization sim=" + sim + " id=" + source + " local=" + interaction.Id);
                 return false;
             }
             return !IsWireActionStopped(sim, source);
-        }
-
-        private static void StopFinalizedWireMember(WireAction action, InteractionInstance interaction)
-        {
-            if (interaction == null || interaction.Cancelled) return;
-            Sim actor = interaction.InstanceActor;
-            if (actor != null && actor.InteractionQueue != null)
-                actor.InteractionQueue.CancelInteraction(interaction.Id, ExitReason.CanceledByScript);
-            interaction.Cancelled = true;
-            interaction.CancelledReason = ExitReason.CanceledByScript;
         }
 
         private static void FlushWireDrainedReceipts()
@@ -114,9 +108,19 @@ namespace TS3MultiplayerObservation
             foreach (WireAction action in new List<WireAction>(sWireActions.Values))
             {
                 if (!action.DrainQueued || action.DrainPublished || !action.Released || !action.ServerAdmitted) continue;
-                if (!PublishShared(WireGroupDrained, action.Sim, action.Id, ((ulong)(uint)sPlayerSlot << 32) | 1UL)) break;
+                SimDescription owner = FindNetworkSim(action.Sim);
+                Sim actor = owner == null ? null : owner.CreatedSim;
+                string posture = actor == null || actor.HasBeenDestroyed || actor.Posture == null ? null : actor.Posture.GetType().FullName;
+                uint sample = 1;
+                if (posture != null)
+                    sample |= 2U | ((uint)WireHash(posture) & 0x3fffffffU) << 2;
+                if (!PublishShared(WireGroupDrained, action.Sim, action.Id, ((ulong)(uint)sPlayerSlot << 32) | sample)) break;
                 action.DrainPublished = true;
-                Log("rich group local-drained sim=" + action.Sim + " id=" + action.Id + " reporter=" + sPlayerSlot);
+                Log("rich group local-drained sim=" + action.Sim + " id=" + action.Id + " reporter=" + sPlayerSlot +
+                    " posture=" + (posture ?? "unknown") + " sample=" + sample);
+                // A replica can fail while importing the resulting inventory
+                // before it receives C4. Keep its settled local sample at C0.
+                ObservePlayerProfiles("drain", action.Sim, action.Id, 0);
             }
         }
 
@@ -130,9 +134,10 @@ namespace TS3MultiplayerObservation
                 if (sWireStatuses[index].Sim == sim && sWireStatuses[index].Id == source) sWireStatuses.RemoveAt(index);
             // Server finality is independent of owner-completed hints. Old root
             // children cannot reopen the resource lease after another admission.
-            foreach (WireMember member in new List<WireMember>(action.Members))
-                if (IsWireMemberPresent(member)) StopFinalizedWireMember(action, member.Interaction);
+            StopWireGroup(action, action.Terminal == 4 ? 4U : 3U);
             Log("rich group server-finalized sim=" + sim + " id=" + source + " order=" + order);
+            if (action.ServerAdmitted && action.DrainPublished)
+                ObservePlayerProfiles("action", sim, source, order);
             RequestPlayerRecoveryCheckpoint();
         }
 
@@ -142,18 +147,11 @@ namespace TS3MultiplayerObservation
             {
                 if (action.Sim != sim && !action.Participants.Contains(sim)) continue;
                 action.Terminal = 3; action.ServerFinalized = true;
-                if (!action.Released) StopWireGroup(action, 3);
+                StopWireGroup(action, 3);
                 for (int index = sWireStatuses.Count - 1; index >= 0; --index)
                     if (sWireStatuses[index].Sim == action.Sim && sWireStatuses[index].Id == action.Id) sWireStatuses.RemoveAt(index);
             }
-            int pending = sWireIncoming.Count;
-            for (int index = 0; index < pending; ++index)
-            {
-                PendingWireAction action = sWireIncoming.Dequeue();
-                if (action.SimId != sim && !IsWireActionStopped(action.SimId, action.SourceId)) { sWireIncoming.Enqueue(action); continue; }
-                sWireIncomingKeys.Remove(action.SimId + ":" + action.SourceId);
-                ReleaseNetworkInventoryReplay(action.SimId, action.SourceId);
-            }
+            DiscardStoppedWireReplays(sim);
         }
 
         private static bool NetworkClockCanRebasePlayers()

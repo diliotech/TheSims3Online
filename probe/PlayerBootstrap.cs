@@ -310,7 +310,7 @@ namespace TS3MultiplayerObservation
                             house.Add(own);
                         }
                         else house = own.Household;
-                        house.SetName(String.IsNullOrEmpty(sPlayerDisplayName) ? "Jogador " + sPlayerSlot : sPlayerDisplayName);
+                        house.SetName(String.IsNullOrEmpty(sPlayerDisplayName) ? ModText("Session.PlayerName", sPlayerSlot.ToString()) : sPlayerDisplayName);
                         house.BioText = PlayerMarker(sPlayerSlot);
                         sPlayerSims.Add(sPlayerSlot, own);
                         sPlayerHouseholds.Add(sPlayerSlot, house);
@@ -623,9 +623,14 @@ namespace TS3MultiplayerObservation
             Sim sim = description.CreatedSim;
             if (sim != null && sPlayerPlaced.ContainsKey(slot)) return sim;
             Lot home = sPlayerLots[slot];
-            Lot spawnLot = sPlayerLots[1];
-            Vector3 position;
-            if (!sPlayerSpawnPositions.TryGetValue(slot, out position)) return null;
+            bool returning = slot == sPlayerSlot && sPlayerRestoring;
+            Lot spawnLot = returning ? sOwnRecovery.SpawnLot : sPlayerLots[1];
+            Vector3 position, forward;
+            if (returning) { position = sOwnRecovery.Position; forward = sOwnRecovery.Forward; }
+            else {
+                if (!sPlayerSpawnPositions.TryGetValue(slot, out position)) return null;
+                forward = sPlayerSpawnForwards[slot];
+            }
             bool reused = sim != null;
             if (sim == null) sim = description.Instantiate(position);
             else sim.SetPosition(position);
@@ -637,9 +642,9 @@ namespace TS3MultiplayerObservation
             }
             if (sim != null)
             {
-                sim.SetForward(sPlayerSpawnForwards[slot]);
+                sim.SetForward(forward);
                 if (LotManager.GetLotAtPoint(sim.Position) != spawnLot)
-                { Log("player instantiate waiting for common lot slot=" + slot + " lot=" + spawnLot.LotId + " homeLot=" + home.LotId); return null; }
+                { Log("player instantiate waiting for spawn lot slot=" + slot + " lot=" + spawnLot.LotId + " homeLot=" + home.LotId); return null; }
                 sPlayerPlaced[slot] = true;
             }
             if (sim != null) { ApplySessionPolicy(); AttachInteractionQueues(); }

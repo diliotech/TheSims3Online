@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Globalization;
+using System.Linq;
 using System.Reflection;
 using s3pi.Interfaces;
 using s3pi.Package;
@@ -26,11 +28,38 @@ class CreateProbePackage {
             string file = Path.Combine(directory, new AssemblyName(e.Name).Name + ".dll");
             return File.Exists(file) ? Assembly.LoadFrom(file) : null;
         };
-        return Build(args);
+        if (args.Length > 2 && args[0] == "--verify-stbl") {
+            VerifyTables(args[1], args.Skip(2).ToArray());
+            return 0;
+        }
+        int tableStart = Array.IndexOf(args, "--stbl");
+        return tableStart < 0 ? Build(args, new string[0]) :
+            Build(args.Take(tableStart).ToArray(), args.Skip(tableStart + 1).ToArray());
     }
-    static int Build(string[] args) {
-        if ((args.Length != 3 && args.Length != 4) || File.Exists(args[2])) { Console.Error.WriteLine("Expected DLL XML NEW_PACKAGE [TYPE_NAME]"); return 2; }
-        string typeName = args.Length == 4 ? args[3] : "TS3MultiplayerObservation.Bootstrap";
+    const uint StblType = 0x220557DA;
+    static ulong TableInstance(string file) {
+        return UInt64.Parse(Path.GetFileNameWithoutExtension(file), NumberStyles.HexNumber);
+    }
+    static void VerifyTables(string path, string[] tables) {
+        IPackage package = Package.OpenPackage(0, Path.GetFullPath(path), false);
+        try {
+            var entries = package.GetResourceList.Where(entry => entry.ResourceType == StblType).ToArray();
+            if (entries.Length != tables.Length) throw new InvalidDataException("Unexpected number of STBL resources.");
+            foreach (string table in tables) {
+                var entry = entries.Single(item => item.ResourceGroup == 0 && item.Instance == TableInstance(table));
+                using (Stream input = ((Package)package).GetResource(entry))
+                using (MemoryStream bytes = new MemoryStream()) {
+                    input.CopyTo(bytes);
+                    if (!bytes.ToArray().SequenceEqual(File.ReadAllBytes(table)))
+                        throw new InvalidDataException("Packaged STBL differs from source: " + table);
+                }
+            }
+        } finally { Package.ClosePackage(0, package); }
+        Console.WriteLine("Verified {0} STBL resources.", tables.Length);
+    }
+    static int Build(string[] args, string[] tables) {
+        if ((args.Length != 3 && args.Length != 4 && args.Length < 7) || File.Exists(args[2])) { Console.Error.WriteLine("Expected DLL XML NEW_PACKAGE [TYPE_NAME [WHEEL_FORWARD WHEEL_REVERSE WHEEL_STOP [EXTRA_CLIPS...]]]"); return 2; }
+        string typeName = args.Length >= 4 ? args[3] : "TS3MultiplayerObservation.Bootstrap";
         ulong instance = Fnv64(typeName);
         IPackage package = Package.NewPackage(0);
         try {
@@ -42,8 +71,46 @@ class CreateProbePackage {
                 script.Assembly = reader;
                 package.AddResource(new Key { ResourceType = 0x073FAA07, ResourceGroup = 0, Instance = instance }, script.Stream, false);
                 package.AddResource(new Key { ResourceType = 0x0333406C, ResourceGroup = 0, Instance = instance }, xml, false);
-                package.AddResource(new Key { ResourceType = 0x0166038C, ResourceGroup = 0, Instance = 0 }, names.Stream, false);
-                package.SaveAs(Path.GetFullPath(args[2]));
+                Stream forward = null, reverse = null, stop = null;
+                var extraStreams = new System.Collections.Generic.List<Stream>();
+                try {
+                    if (args.Length >= 7) {
+                        forward = File.OpenRead(args[4]);
+                        reverse = File.OpenRead(args[5]);
+                        stop = File.OpenRead(args[6]);
+                        package.AddResource(new Key { ResourceType = 0x6B20C4F3, ResourceGroup = 0, Instance = 0x623A11A8B33A4480UL }, forward, false);
+                        package.AddResource(new Key { ResourceType = 0x6B20C4F3, ResourceGroup = 0, Instance = 0x5ED8FFDF6D4B52D5UL }, reverse, false);
+                        package.AddResource(new Key { ResourceType = 0x6B20C4F3, ResourceGroup = 0, Instance = 0x0E0D1AC2E182CD01UL }, stop, false);
+                    }
+                    for (int index = 7; index < args.Length; index++) {
+                        string name = Path.GetFileNameWithoutExtension(args[index]);
+                        ulong clipId;
+                        if (name == "drive-native-motion-trial") clipId = 0x7FA6A92A0FD45819UL;
+                        else {
+                            var match = System.Text.RegularExpressions.Regex.Match(name,
+                                @"^drive-wheel-(forward|reverse|stop)-(-?[12])$");
+                            if (!match.Success) throw new InvalidDataException("Unknown animation " + name);
+                            clipId = Fnv64("o_codexDriveWheel_" + match.Groups[1].Value + "_" + match.Groups[2].Value)
+                                & 0x7FFFFFFFFFFFFFFFUL;
+                        }
+                        Stream data = File.OpenRead(args[index]);
+                        extraStreams.Add(data);
+                        package.AddResource(new Key { ResourceType = 0x6B20C4F3, ResourceGroup = 0,
+                            Instance = clipId }, data, false);
+                    }
+                    package.AddResource(new Key { ResourceType = 0x0166038C, ResourceGroup = 0, Instance = 0 }, names.Stream, false);
+                    foreach (string table in tables) {
+                        var data = new MemoryStream(File.ReadAllBytes(table));
+                        extraStreams.Add(data);
+                        package.AddResource(new Key { ResourceType = StblType, ResourceGroup = 0, Instance = TableInstance(table) }, data, false);
+                    }
+                    package.SaveAs(Path.GetFullPath(args[2]));
+                } finally {
+                    foreach (Stream data in extraStreams) data.Dispose();
+                    if (forward != null) forward.Dispose();
+                    if (reverse != null) reverse.Dispose();
+                    if (stop != null) stop.Dispose();
+                }
             }
         } finally { Package.ClosePackage(0, package); }
         Console.WriteLine("PACKAGE criado instance={0:X16}", instance);

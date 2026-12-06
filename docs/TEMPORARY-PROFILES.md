@@ -33,6 +33,26 @@ The personal package lives under `%LOCALAPPDATA%/TS3Multiplayer/saved-sims`, key
 
 On 30 November 2026, a live Steam 1.67 test created a Sim in the customized CAS, confirmed his first checkpoint, then opened a new session. The launcher staged the personal package, and the mod accepted and selected the same Sim without requesting CAS. The altered-package fallback and the other option combinations passed focused local tests; they have not all been exercised in TS3.
 
+On 1 December, the archived slot-one game log for session `673452a3-f9a5-432d-b1b6-8c5623c8b55d` recorded import, direct world entry and successful selection of Sim `17026703872222773136` in sequence. The launcher now retries when it first sees an incomplete native export. A filesystem read error preserves the last personal model, and a game-rejected model ends capture for that launch. The CAS pipeline tests cover all three cases.
+
+New saves live under `%LOCALAPPDATA%/TS3Multiplayer/saved-sims/<profile-hash>.<generation>/` with three hidden files named `sim.package`, `sim.json` and `sim.key`. The profile hash identifies the stable Documents identity. The launcher writes the three files to a pending directory on the same volume, then publishes the complete generation with one directory rename. An interrupted replacement leaves the prior generation readable until publication. Older profiles using the three sibling files `<profile-hash>.package`, `<profile-hash>.json` and `<profile-hash>.key` remain readable and migrate on their next successful CAS save. Process-interruption tests cover first saves, legacy migration and later replacements.
+
+### Which progress belongs to the room?
+
+The local CAS package represents the player's starting character for a new room. Progress earned in a room belongs to that room's confirmed checkpoint. The server already records the family and inventory packages, funds, outfit, transform, relationship state between players, clock and light settings. Clothing selected in CAS travels in the personal model. The currently worn outfit category and index also travel in each room checkpoint.
+
+In the local two-window 1.67.2 test on December 1, player 1 caught a minnow, disconnected after the checkpoint and returned to the pond. The restored Sim's Collection Journal showed one Minnow and a heaviest catch of 0.1 kg. The server also confirmed exactly one fish with the original inventory token after the return. This validates those journal fields for that catch.
+
+The Steam 1.67.2 game assembly contains matching export and import code for the following data.
+
+| Data | Evidence from the game's export and import methods | Check on rejoin |
+| --- | --- | --- |
+| Fishing journal | `Fishing.ExportContent` and `ImportContent` handle total catches, unique fish, heaviest fish, and money made from fishing. | Record the journal before and after the first catch. After a confirmed checkpoint, compare both the journal and the inventory item on rejoin. |
+| Cooking journal | `Cooking.ExportContent` and `ImportContent` handle recipes prepared, best dish and best food points. | Prepare one dish, confirm the checkpoint, reconnect and compare count and best dish. |
+| Lifetime happiness | `SimDescription.ExportContent` and `ImportContent` handle total lifetime happiness and the spendable balance separately. | Record both values around a single reward, then compare them after recovery. Replaying the reward event can award points twice. |
+
+The local assembly used for this inspection is `artifacts/references/Sims3GameplaySystems.dll`, MVID `93888136-f497-44aa-b399-a2926b2454fc`. The corresponding IL is in `artifacts/autoload-managed/managed-flow-Sims3GameplaySystems-all.il`. NRaas references at commit `2f57186714e5d2c5805fd3bd2942083186708594` include `MasterControllerSpace/Sims/Status/PersonalStatus.cs` for the two happiness balances. These findings establish what the engine's methods serialize. Whether a particular multiplayer checkpoint restores each value still requires a round trip through that checkpoint.
+
 On 11/2/2026, the user explicitly requested NoIntroMaxis. The 14 video resources in this package have been isolated in the canonical source `probe/resources/NoIntroMaxis.package` and are incorporated into the multiplayer package by `tools/embed-nointro.js`. The runtime continues to load only `TS3MultiplayerObservation.package`; no launcher consults or copies personal Mods to obtain NoIntroMaxis. The revised asset has SHA-256 `f640358b905870a85e4eb7a02179efe70bcc82a845887f659df1556f7fa7e645`: just 14 72-byte `B1CC1AF6` resources and a NameMap, with no managed code. The merge includes only the videos and retains the bytes of the original MP resources, including script, XML and NameMap.
 
 `node .\tools\test-nointro.js` passed 14 provenance checks, merge, original package preservation, repetition without duplicates and conflict/changed resource rejection. The clean profile test continues by checking the list of a single package and its hash. This validation is static; the absence of EA/Maxis openings still depends on observation at the next start of the game.

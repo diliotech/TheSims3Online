@@ -1,3 +1,10 @@
 artifacts/baselines/** -text
 probe/S3MMInteractionObserver.cs text eol=lf
-release/WebView2-LICENSE.txt whitespace=-blank-at-eol
+release/WebView2-LICENSE.txt text eol=lf whitespace=-blank-at-eol
+release/WebView2-NOTICE.txt text eol=lf
+release/IMGUI-LICENSE.txt text eol=crlf
+release/MINHOOK-LICENSE.txt text eol=crlf
+release/TS3ChatOverlay-strings.txt text eol=lf
+native/chat_overlay/chat-strings.txt text eol=lf
+launcher/strings.txt text eol=lf
+launcher/ui/* text eol=lf

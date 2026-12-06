@@ -39,22 +39,35 @@ function wireHash(text) {
   }
   return ((BigInt(high) << 32n) | BigInt(low >>> 0)).toString();
 }
-function wireTokens(text, limit = 200000) {
-  const values = []; let offset = 0;
+const wireTokenLimit = 200000;
+function scanWireTokens(text, limit, values) {
+  let offset = 0, count = 0;
   while (offset < text.length) {
-    const colon = text.indexOf(':', offset);
-    if (colon < offset || !/^\d{1,8}$/.test(text.slice(offset, colon))) throw httpError(422, 'invalid-wire-token');
-    const size = Number(text.slice(offset, colon)); offset = colon + 1;
-    if (offset + size > text.length || values.length >= limit) throw httpError(422, 'invalid-wire-token-bound');
-    values.push(text.slice(offset, offset + size)); offset += size;
+    const start = offset;
+    let size = 0;
+    while (offset - start < 8) {
+      const digit = text.charCodeAt(offset) - 48;
+      if (!(digit >= 0 && digit <= 9)) break;
+      size = size * 10 + digit;
+      ++offset;
+    }
+    if (offset === start || text.charCodeAt(offset++) !== 58) throw httpError(422, 'invalid-wire-token');
+    if (offset + size > text.length || count >= limit) throw httpError(422, 'invalid-wire-token-bound');
+    if (values) values.push(text.slice(offset, offset + size));
+    offset += size;
+    ++count;
   }
+}
+function wireTokens(text, limit = wireTokenLimit) {
+  const values = [];
+  scanWireTokens(text, limit, values);
   return values;
 }
 function uploadOwnedBy(key, slot, incarnation) {
   const sim = (0x5453335000000000n + BigInt(slot)).toString();
   if (incarnation !== undefined) {
     if (key === `player-${slot}-${incarnation}.package`) return true;
-    const match = new RegExp(`^(?:actions/${sim}-([1-9][0-9]*)\\.(?:wire|travel|claims)|actions/relationship-${slot}-([1-9][0-9]*)\\.wire|(?:inventory|events|state|checkpoints)/${sim}-([1-9][0-9]*)\\.(?:wire|package))$`).exec(key);
+    const match = new RegExp(`^(?:actions/${sim}-([1-9][0-9]*)\\.(?:wire|travel|claims)|actions/relationship-${slot}-([1-9][0-9]*)\\.wire|actions/(?:buy|walls)-${sim}-([1-9][0-9]*)\\.wire|(?:inventory|events|state|checkpoints)/${sim}-([1-9][0-9]*)\\.(?:wire|package))$`).exec(key);
     const revision = match && match.slice(1).find(Boolean);
     return Boolean(revision && (BigInt(revision) >> 32n) === BigInt(incarnation));
   }
@@ -71,7 +84,7 @@ function artifactChecksum(key, bytes) {
   let text;
   try { text = new TextDecoder('utf-8', {fatal: true}).decode(bytes); } catch { throw httpError(422, 'invalid-utf8-artifact'); }
   if (text.length > 2097152) throw httpError(413, 'wire-text-limit');
-  wireTokens(text);
+  scanWireTokens(text, wireTokenLimit);
   return wireHash(text);
 }
 function createArtifactStore(root, {maxBytes = 1024 * 1024 * 1024, strictPackages = false} = {}) {

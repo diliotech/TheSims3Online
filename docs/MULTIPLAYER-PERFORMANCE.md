@@ -3,6 +3,20 @@ Permanent rule: agility without overengineering, reuse what exists and validate 
 
 # Multiplayer performance
 
+## Action latency in a local two-game session
+
+Run `node .\tools\report-local-room-latency.js .\artifacts\local-game-test\<test-id>` during or after an isolated test. Supply a second path to write the JSON report. It reads both slots, including their reconnected game processes, from their separate caches and temporary game logs. Each process uses its own monotonic tick differences from queue capture through local start. Each stage reports the nearest-rank median, p95, maximum, sample count and missing values. Source-only timings count as inapplicable on the replica.
+
+For this same-PC test, the report also intersects each process's confirmed-ready log marker with its last timestamp. Reconnection gaps between incarnations are excluded. This is the span covered by available logs. Individual commands provide latency samples, and a long idle interval provides none.
+
+### December 1 local fishing and reconnection test
+
+Two Steam 1.67 processes used separate temporary profiles and a loopback TCP room with package `c29afb62` (SHA-256 prefix). The local test directory is `artifacts/local-game-test/5710f053-8512-4ca6-8042-3d7a39eb09ef`. Its `latency.json` covers both player slots and their incarnations.
+
+At 23:26:19 local time, both processes recorded one catch at the end of fishing action `4294971525`. At skill level 1, the owner recorded 1,826.80493 XP and the replica recorded 1,827.1991 XP. The server confirmed the owner's checkpoint, then issued one fishing XP repair at commit order 239. At 23:26:21.165 the replica applied 1,826.80493 XP and read a native catch count of one immediately before and after the update. Three subsequent replica state reports independently recorded the owner's exact single-precision value (bits `1155815874`).
+
+The owner's second process joined using checkpoint `4294967309`. At READY, both games independently reported fishing level 1, 1,826.80493 XP and one journal catch. The first common READY interval ended at 23:26:39.234. The next started at 23:28:47.905, excluding 128.671 seconds of reconnection from the overlap.
+
 Round of 01/11/2026. The queue/interaction paths, inventory, recovery, simulation monitors, relays, network files and native logs were reviewed. Verification cadences, security guards and protocol were maintained. No games were opened in this round: the measurements below are from CLR fixtures, Node and real Windows files, with no conclusion about FPS or total time of a match.
 
 ## Changes applied
@@ -22,6 +36,8 @@ The times depend on the machine and the load. Operation counts and equivalence t
 Autonomy, presentation, map icons, Sims status and world cleaning have been revised. The frequencies of these monitors were not reduced, nor was changeable inventory/queue values ​​reused. Keepalive of imported native resources and transactional checks are still present. Historical tombstone scanning and native TCP reading are future candidates that require additional lifecycle changes; were left out of this round.
 
 ## Validation
+
+Vehicle poses use a replaceable stream. Ordered impact and parking events retain their delivery guarantees. The local driver checks short movement segments against terrain, vehicle footprints and static world geometry. The Steam follow camera reads the interpolated car pose in the render callback. [Driving diagnostics and recorded comparisons](MANUAL-DRIVING.md)
 
 - Server: 586 synchronization, recovery, coordination, integrity and bootstrap checks.
 - Lifecycle: 187 existing and 15 new presence/equivalence checks.

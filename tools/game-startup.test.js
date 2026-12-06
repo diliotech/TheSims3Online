@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { resolveSave, gameArguments, gameEnvironment, multiplayerEnvironment, preparePlayerSession } = require('./game-startup');
+const {readGameLocales} = require('./game-locales');
 
 test('multiplayer startup suppresses initial story progression and preserves save quoting', () => {
   assert.deepEqual(gameArguments('Sunset Valley.sims3'), ['-w', '-disablestoryprogression', '-SimWhileMinimized:true', '-tutorial:off', '-tutorialIntro:off', '-enableLifeEvents:false', '-enableLifeEventSharing:false', '-worldFile:"Sunset Valley.sims3"']);
@@ -16,6 +17,28 @@ test('old package autoload trigger is excluded from game environment', () => {
   assert.equal(env.TS3_AUTOLOAD_SAVE, undefined);
   assert.equal(env.TS3_TRACE_ONLY, undefined);
   assert.equal(env.TS3_TEST_DOCUMENTS, 'profile');
+});
+
+test('game language is passed to windowed and fullscreen starts', () => {
+  for (const locale of ['en-US', 'pt-BR', 'es-ES', 'es-MX', 'fr-fr', 'zh-hk']) {
+    for (const windowed of [true, false])
+      assert.ok(gameArguments('Sunset Valley.sims3', {locale, windowed}).includes(`-l:${locale}`));
+  }
+  assert.ok(!gameArguments('Sunset Valley.sims3').some(argument => argument.startsWith('-l:')));
+  assert.throws(() => gameArguments('Sunset Valley.sims3', {locale: 'es-ES -w'}), /Invalid TS3 game locale/);
+});
+
+test('read available languages even from an unvalidated TS3.exe installation', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ts3-locales-'));
+  try {
+    const executable = path.join(directory, 'TS3.exe');
+    assert.deepEqual(readGameLocales(executable), []);
+    fs.writeFileSync(path.join(directory, 'Default.ini'), '[Config]\r\nlanguages=de-de\r\n[Version]\r\nlanguages=EN-US, fr-fr, zh-hk, FR-FR, invalid! ; comment\r\n');
+    assert.deepEqual(readGameLocales(executable), ['en-us', 'fr-fr', 'zh-hk']);
+  } finally {
+    fs.unlinkSync(path.join(directory, 'Default.ini'));
+    fs.rmdirSync(directory);
+  }
 });
 
 test('single-instance startup preserves an explicit multiplayer opt-in', () => {

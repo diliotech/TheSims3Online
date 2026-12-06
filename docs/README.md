@@ -7,11 +7,15 @@ The [main README](../README.md) introduces the project. The guides below contain
 - [AI contributor guide](AI-CONTRIBUTOR-GUIDE.md)
 - [Setup and build](SETUP-AND-BUILD.md)
 - [Launcher](LAUNCHER.md)
+- [Localization](LOCALIZATION.md)
 - [GitHub publication](GITHUB-PUBLICATION.md)
 - [Multiplayer tool reference](MULTIPLAYER-TOOL-REFERENCE.md)
 - [Engine research guide](ENGINE-RESEARCH-GUIDE.md)
 
 ## Multiplayer and player behavior
+
+- [Live Buy and Build](LIVE-BUILD-BUY.md) covers controls, confirmed edits, the two-window diagnostic setup, and known limitations.
+- [Manual driving](MANUAL-DRIVING.md) covers controls, camera, terrain and collision, ride requests, parking, audio and vehicle synchronization.
 
 - [Network and server](NETWORK-AND-SERVER.md)
 - [Direct-link test](DIRECT-LINK-TEST.md)
@@ -46,6 +50,7 @@ The [main README](../README.md) introduces the project. The guides below contain
 
 ## Research and earlier versions
 
+- [Live Buy research](LIVE-BUY-RESEARCH.md)
 - [Investigation](INVESTIGATION.md)
 - [S3MM experiment](S3MM-EXPERIMENT.md)
 - [Sims3Online comparison](SIMS3ONLINE-COMPARISON.md)

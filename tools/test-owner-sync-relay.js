@@ -61,6 +61,24 @@ async function run() {
       announcements.push(event); await fanout(peer, event);
     }
     const [host, guest, observer] = peers;
+    const offeredStart = await send(host, 0xffffffa7, host.sim, 77, 0x000000003f800000n);
+    await send(host, 0xffffffa8, host.sim, 0, 0x3f80000000000000n);
+    assert.equal(await guest.request('POLL'), offeredStart.replace('EVENT ', 'MSG '));
+    let latestStart, latestFinish;
+    for (let sequence = 1; sequence <= 40; ++sequence) {
+      latestStart = await send(host, 0xffffffa7, host.sim, 77, (BigInt(sequence) << 32n) | 0x3f800000n);
+      latestFinish = await send(host, 0xffffffa8, host.sim, 0, 0x3f80000000000000n);
+    }
+    for (const peer of [guest, observer]) {
+      assert.equal(relay.peers.get(peer.session).queue.length, peer === guest ? 3 : 2,
+        'drive backlog retains only the offered frame and latest transform');
+      if (peer === guest) {
+        const [, session, sequence] = offeredStart.split(' ');
+        assert.equal(await guest.request(`DELACK ${session} ${sequence}`), 'DELIVERED');
+      }
+      await receive(peer, latestStart); await receive(peer, latestFinish);
+      assert.equal(await peer.request('POLL'), 'NONE');
+    }
     const hostInventory = await send(host, 0xffffffa3, host.sim, 1, 18446744073709551615n);
     await fanout(host, hostInventory);
     const guestInventory = await send(guest, 0xffffffa3, guest.sim, 5, 42);
@@ -70,10 +88,18 @@ async function run() {
     for (const owner of peers) {
       for (const [type, actor, target] of [
         [0xffffffa6, 77, 0xffffffffffffffffn],
+        [0xffffffa7, 77, 0x000000013f800000n],
+        [0xffffffa8, 0x0000000000000000n, 0x3f80000000000000n],
         [0xffffffa9, 77, 0xe11309d5156488a1n],
         [0xffffffaa, 77, 1],
         [0xffffffab, 77, 0x3fe0000000000000n],
         [0xffffffac, 9, 0xf123456789abcdefn],
+        [0xffffffae, 77, 1],
+        [0xffffffaf, 77, (1n << 32n) | 7500n],
+        [0xffffffbc, 77, host.sim],
+        [0xffffffbd, 77, 1],
+        [0xffffffbe, 77, 0],
+        [0xffffffbf, 77, 3],
       ]) await fanout(owner, await send(owner, type, owner.sim, actor, target));
     }
     const late = await connect(port, 4); peers.push(late);
@@ -97,7 +123,7 @@ async function run() {
     assert.equal(relay.playerOwners.has(host.sim), false);
     await departure(observer, host.sim);
     assert.equal(await observer.request('POLL'), 'NONE');
-    console.log('Owner sync: inventory revisions/replay, pre-command travel/RNG/event fanout, 64-bit integrity, no echo, stale/conflicting generations and impersonation verified');
+    console.log('Owner sync: inventory revisions/replay, drive pose fanout, pre-command travel/RNG/event fanout, 64-bit integrity, no echo, stale/conflicting generations and impersonation verified');
   } finally {
     for (const peer of peers) peer.socket.destroy();
     await new Promise(resolve => relay.server.close(resolve));

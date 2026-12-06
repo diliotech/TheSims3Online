@@ -9,7 +9,11 @@ namespace Sims3.SimIFace
 }
 namespace Sims3.Gameplay
 {
-    public static class GameStates { public static bool IsLiveState = true; }
+    public static class GameStates
+    {
+        public static bool IsLiveState = true, IsBuyState, IsCasState = false;
+        public static object GetInWorldSubState() { return typeof(GameStates); }
+    }
     public static class Gameflow
     {
         public enum SetGameSpeedContext { Automation }
@@ -67,6 +71,8 @@ namespace TS3MultiplayerObservation
         private static int sPlayerSlot=1,Checks;
         private static readonly List<string> Logs=new List<string>();
         private static ulong LastType,LastSim,LastSequence,LastTicks;
+        private static bool NativeBuyAuthorized;
+        private static bool NativeBuyTrialActive() {return NativeBuyAuthorized;}
         private static bool NetworkClockCanRebasePlayers() {return Safe;}
         private static bool PublishShared(uint type,ulong sim,ulong sequence,ulong ticks) {LastType=type;LastSim=sim;LastSequence=sequence;LastTicks=ticks;return true;}
         private static void SessionPolicyError(string code,Exception ex) {throw new Exception(code,ex);}
@@ -77,6 +83,7 @@ namespace TS3MultiplayerObservation
         private static void Reset()
         {
             StopSessionClock();SimClock.NativeTicks=10000;SimClock.Advanced=0;AlarmManager.Global=new AlarmManager();LotManager.AllLots.Clear();
+            Sims3.Gameplay.GameStates.IsLiveState=true;Sims3.Gameplay.GameStates.IsBuyState=NativeBuyAuthorized=false;
             PlayerNetworkTransportEnabled=PlayerModeEnabled=sNetworkWorldReady=sPlayerSelected=Safe=true;MultiplayerSessionFailed=false;Logs.Clear();
             Sims3.Gameplay.Gameflow.GameSpeedLocked=false;Sims3.Gameplay.Gameflow.CurrentGameSpeed=Sims3.SimIFace.Gameflow.GameSpeed.Normal;
             Sims3.Gameplay.Gameflow.sPersistedGameSpeed=Sims3.SimIFace.Gameflow.GameSpeed.Normal;
@@ -119,6 +126,15 @@ namespace TS3MultiplayerObservation
             Reset();Reference(10000);PollSessionClock();Require(NetworkClockReadyForCommand,"within-tolerance sample needs no mutation");
             sWorldClockReferenceAt=DateTime.UtcNow.AddSeconds(-11);Require(!NetworkClockReadyForCommand,"expired reference closes new admissions");
             long before=SimClock.CurrentTicks;PollSessionClock();Require(SimClock.CurrentTicks==before,"expired extrapolation cannot rebase calendar");
+            Reset();Reference(10000);sWorldClockReferenceAt=DateTime.UtcNow.AddSeconds(-11);
+            sWorldClockNextProbe=DateTime.MinValue;Sims3.Gameplay.GameStates.IsLiveState=false;
+            Sims3.Gameplay.GameStates.IsBuyState=true;
+            PollSessionClock();Require(LastSequence==0,"unapproved Buy mode cannot send clock probes");
+            NativeBuyAuthorized=true;
+            PollSessionClock();Require(LastSequence==1&&LastTicks==10000,"approved Buy mode refreshes the actual clock");
+            Require(!NetworkClockReadyForCommand,"Buy mode cannot bypass an expired server reference");
+            ReceiveServerWorldClock(PlayerNetworkBase+1,LastSequence,LastTicks);
+            PollSessionClock();Require(NetworkClockReadyForCommand,"a fresh reference admits replicated actions with Buy mode open");
             Reset();sWorldClockMeasuredRate=40;sWorldClockProbes[4]=new WorldClockProbe {Sent=DateTime.UtcNow.AddSeconds(-1),Ticks=10000};
             ReceiveServerWorldClock(PlayerNetworkBase+1,4,10100);Require(sWorldClockHasReference&&sWorldClockReferenceTicks>=10119&&sWorldClockReferenceTicks<=10121,"reference compensates a positive local round trip without comparing OS epochs");
             long accepted=sWorldClockReferenceTicks;

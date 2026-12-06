@@ -162,7 +162,7 @@ namespace Sims3.Gameplay.Core
     }
     public static class Terrain
     {
-        public sealed class GoHere : InteractionInstance
+        public class GoHere : InteractionInstance
         { public Vector3 Destination;public Vector3 GetTargetPosition() { return Destination; } }
         public static int Teleports;
         public static bool IgnorePosition,DelayLot;
@@ -175,6 +175,11 @@ namespace Sims3.Gameplay.Core
             Calls.Add("repoTeleport arrival");
         }
     }
+}
+namespace Sims3.Gameplay.Pools
+{
+    internal sealed class SwimHere : Core.Terrain.GoHere { }
+    public sealed class DoggySwimHere : Core.Terrain.GoHere { }
 }
 namespace TS3MultiplayerObservation
 {
@@ -285,6 +290,16 @@ namespace TS3MultiplayerObservation
             Require(postureItem.RequiredPosture.HasValue,"residential visit must request standing transition");
             postureItem=WithActor(new InteractionInstance(),postureActor);ConfigureNetworkTravelPosture(postureItem);
             Require(!postureItem.RequiredPosture.HasValue,"unrelated interactions retain their own posture requirements");
+            foreach (Terrain.GoHere swim in new Terrain.GoHere[] {
+                new Sims3.Gameplay.Pools.SwimHere(), new Sims3.Gameplay.Pools.DoggySwimHere() })
+            {
+                swim.Destination=new Vector3(220,0,20);
+                WithActor(swim,postureActor);
+                ConfigureNetworkTravelPosture(swim);
+                Require(!swim.RequiredPosture.HasValue,"swim must retain its native posture transition");
+                Require(PrepareNetworkTravelAtStart(swim,PlayerNetworkBase+1,101,postureActor) &&
+                    Frames.Count==0 && Terrain.Teleports==0,"swim must use its own route even for distant targets");
+            }
 
             Reset(1,false);Sim actor=Fresh(1,10);Terrain.GoHere item=Go(actor,30);
             Require(PrepareNetworkTravelAtStart(item,PlayerNetworkBase+1,1,actor),"short walk prepare");
@@ -358,11 +373,14 @@ namespace TS3MultiplayerObservation
             Require(PrepareNetworkTravelAtStart(community,PlayerNetworkBase+1,22,actor)&&Terrain.Teleports==1&&LotManager.Second.RandomCalls==1&&actor.Position.x==230,"visit can use routable same-lot outdoor fallback");
             Require(World.FindCalls==2&&World.LastParameters.MaximumSearchRadius==4&&World.LastParameters.RequiredRoomID==0,"random outdoor seed must also pass footprint-aware routable FGL");
             Reset(1,false);actor=Fresh(1,10);item=Go(actor,220);World.FindSucceeds=false;
-            ExpectFailure("NETWORK_TRAVEL",delegate { PrepareNetworkTravelAtStart(item,PlayerNetworkBase+1,23,actor); },"GoHere cannot choose an unrelated random destination");
+            Require(!PrepareNetworkTravelAtStart(item,PlayerNetworkBase+1,23,actor) && !MultiplayerSessionFailed &&
+                IsWireActionStopped(PlayerNetworkBase+1,23) && Frames.Count==0 && Files.Count==0,
+                "unroutable GoHere must stop only that action before a plan is published");
             Require(Terrain.Teleports==0&&LotManager.Second.RandomCalls==0,"failed exact click placement must not randomize");
 
             Reset(1,false);actor=Fresh(1,10);item=Go(actor,220);World.OverridePoint=new Vector3(20,0,20);
-            ExpectFailure("NETWORK_TRAVEL",delegate { PrepareNetworkTravelAtStart(item,PlayerNetworkBase+1,24,actor); },"safe point in wrong lot must fail");
+            Require(!PrepareNetworkTravelAtStart(item,PlayerNetworkBase+1,24,actor) && !MultiplayerSessionFailed &&
+                IsWireActionStopped(PlayerNetworkBase+1,24) && Terrain.Teleports==0,"wrong lot must cancel the trip before teleport");
             Require(Terrain.Teleports==0,"wrong lot cannot be silently accepted");
             Reset(1,false);actor=Fresh(1,10);item=Go(actor,30);actor.ForwardVector=new Vector3(0,0,0);
             ExpectFailure("NETWORK_TRAVEL",delegate { PrepareNetworkTravelAtStart(item,PlayerNetworkBase+1,240,actor); },"source must reject an invalid direction before announcing a short walk");
@@ -372,7 +390,8 @@ namespace TS3MultiplayerObservation
             Reset(1,false);actor=Fresh(1,10);item=Go(actor,30);
             ExpectFailure("NETWORK_TRAVEL",delegate { PrepareNetworkTravelAtStart(item,PlayerNetworkBase+1,0,actor); },"zero root identity cannot own a plan");
             Reset(1,false);actor=Fresh(1,10);community=WithActor(new VisitCommunityLot { Target=LotManager.Second },actor);World.FindSucceeds=false;
-            ExpectFailure("NETWORK_TRAVEL",delegate { PrepareNetworkTravelAtStart(community,PlayerNetworkBase+1,242,actor); },"no routable point anywhere on visit lot must fail");
+            Require(!PrepareNetworkTravelAtStart(community,PlayerNetworkBase+1,242,actor) && !MultiplayerSessionFailed &&
+                IsWireActionStopped(PlayerNetworkBase+1,242),"no routable point anywhere on visit lot must cancel the visit");
             Require(Terrain.Teleports==0&&World.FindCalls==17&&LotManager.Second.RandomCalls==16,"failed visit fallback search must be bounded and never move actor");
             Reset(1,false);actor=Fresh(1,10);item=Go(actor,220);actor.IsRouting=true;
             Require(!PrepareNetworkTravelAtStart(item,PlayerNetworkBase+1,25,actor)&&!MultiplayerSessionFailed&&IsWireActionStopped(PlayerNetworkBase+1,25),"existing route must stop the shared action without a session fatal");

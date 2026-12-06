@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const {gameLocalePattern} = require('./game-locales');
 
 function resolveSave(documents, configured = process.env.TS3_AUTOLOAD_SAVE) {
   const saves = path.join(documents, 'Electronic Arts', 'The Sims 3', 'Saves');
@@ -14,10 +15,11 @@ function resolveSave(documents, configured = process.env.TS3_AUTOLOAD_SAVE) {
   return name;
 }
 
-function gameArguments(save, {windowed = true} = {}) {
+function gameArguments(save, {windowed = true, locale = ''} = {}) {
+  if (locale && !gameLocalePattern.test(locale)) throw Error('Invalid TS3 game locale.');
   // Keep EA's own argument quoting by selecting windowsVerbatimArguments in spawn.
   // This is a presence switch: ':false' would still suppress initial story progression.
-  return [...(windowed ? ['-w'] : []), '-disablestoryprogression', '-SimWhileMinimized:true', '-tutorial:off', '-tutorialIntro:off', '-enableLifeEvents:false', '-enableLifeEventSharing:false', `-worldFile:"${save}"`];
+  return [...(windowed ? ['-w'] : []), ...(locale ? [`-l:${locale}`] : []), '-disablestoryprogression', '-SimWhileMinimized:true', '-tutorial:off', '-tutorialIntro:off', '-enableLifeEvents:false', '-enableLifeEventSharing:false', `-worldFile:"${save}"`];
 }
 
 function gameEnvironment(extra = {}) {

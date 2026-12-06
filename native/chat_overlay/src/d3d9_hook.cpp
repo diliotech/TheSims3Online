@@ -1,5 +1,6 @@
 #include "d3d9_hook.h"
 #include "chat_overlay.h"
+#include "drive_visual_pose.h"
 #include "logger.h"
 #include "MinHook.h"
 #include "imgui.h"
@@ -20,18 +21,61 @@ ResetFn g_originalReset = nullptr;
 WNDPROC g_originalWndProc = nullptr;
 HWND g_gameWindow = nullptr;
 bool g_multiplayerRestrictions = false;
+bool g_buildShortcutEnabled = false;
 std::atomic<bool> g_initialized{false};
 std::atomic<bool> g_installing{false};
+std::atomic<unsigned> g_chatPresses{0};
+unsigned g_previousChatKeys = 0;
+
+bool ActiveGameWindow() {
+    DWORD foregroundProcess = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &foregroundProcess);
+    return g_gameWindow && IsWindowEnabled(g_gameWindow) && foregroundProcess == GetCurrentProcessId();
+}
+
+// TS3 can consume window keyboard messages before our window procedure sees
+// them. Sample the foreground keyboard each frame, retaining short message taps.
+void UpdateChatShortcuts() {
+    const unsigned taps = g_chatPresses.exchange(0);
+    unsigned down = 0;
+    if (GetAsyncKeyState(VK_INSERT) & 0x8000) down |= 1;
+    if (GetAsyncKeyState(VK_F7) & 0x8000) down |= 2;
+    if (GetAsyncKeyState(VK_ESCAPE) & 0x8000) down |= 4;
+    const unsigned pressed = (down | taps) & ~g_previousChatKeys;
+    // A window message is already routed to this game's window. Only the
+    // system-wide polling fallback needs the foreground check.
+    const unsigned shortcuts = ActiveGameWindow() ? pressed : (pressed & taps);
+    g_previousChatKeys = down & (g_previousChatKeys | shortcuts);
+    if (shortcuts & 2) ChatOverlay::ToggleStyle();
+    if (shortcuts & 1) ChatOverlay::Toggle();
+    if (shortcuts & 4) ChatOverlay::CloseInput();
+}
 
 LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    static bool delivered[256]{};
+    if (msg == WM_KILLFOCUS || (msg == WM_ACTIVATEAPP && !wParam)) {
+        ChatOverlay::ClearDriveKeys();
+        g_chatPresses.store(0);
+        ZeroMemory(delivered, sizeof(delivered));
+    }
+    const bool keyUp = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+    const bool deliverRelease = keyUp && wParam < 256 && delivered[wParam];
+    if (deliverRelease) delivered[wParam] = false;
     if (g_multiplayerRestrictions && (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP)) {
-        if (wParam == VK_F2 || wParam == VK_F3 || wParam == VK_F5) return 0;
+        if ((wParam == VK_F3 && !g_buildShortcutEnabled) || wParam == VK_F5) return 0;
         if (wParam == 'S' && (GetKeyState(VK_CONTROL) & 0x8000)) return 0;
         if (wParam == 'C' && (GetKeyState(VK_CONTROL) & 0x8000) && (GetKeyState(VK_SHIFT) & 0x8000)) return 0;
     }
-    if (msg == WM_KEYUP && wParam == VK_INSERT) {
-        ChatOverlay::Toggle();
-        return 0;
+    const bool keyDown = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+    if (g_initialized.load() && (keyDown || keyUp)) {
+        // E0 52 is the dedicated Insert key, independent of its virtual-key mapping.
+        const bool insert = wParam == VK_INSERT || ((lParam >> 16) & 0x1ff) == 0x152;
+        const unsigned shortcut = insert ? 1U : wParam == VK_F7 ? 2U :
+            wParam == VK_ESCAPE && ChatOverlay::WantsKeyboardInput() ? 4U : 0U;
+        if (shortcut != 0) {
+            if (keyDown && !(lParam & (1L << 30))) g_chatPresses.fetch_or(shortcut);
+            if (shortcut != 4U) return 0;
+        }
     }
 
     if (g_initialized.load()) {
@@ -62,20 +106,32 @@ LRESULT CALLBACK HookedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
             case WM_SYSKEYDOWN:
             case WM_SYSKEYUP:
             case WM_SYSCHAR:
-                if (ChatOverlay::WantsKeyboardInput()) return 0;
+                if (!deliverRelease && ChatOverlay::WantsKeyboardInput()) return 0;
                 break;
         }
     }
+    // Physical key polling still sees these keys, while the game's camera
+    // controller no longer receives its normal movement commands.
+    const unsigned movementMode = ChatOverlay::MovementInputMode();
+    if (!deliverRelease && movementMode != 0 &&
+        (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP) &&
+        (wParam == 'W' || wParam == 'A' || wParam == 'S' || wParam == 'D' || wParam == 'Q' ||
+         (movementMode == 1 && (wParam == 'H' || wParam == 'R' || wParam == 'T' ||
+         wParam == 'Y' || wParam == 'N' || wParam == 'V')))) return 0;
     // Escape is still delivered to ImGui so the chat can release focus, but
     // cannot open the engine's pause/options menu during a multiplayer session.
     if (g_multiplayerRestrictions && wParam == VK_ESCAPE &&
         (msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP)) return 0;
+    if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && wParam < 256) delivered[wParam] = true;
     return CallWindowProc(g_originalWndProc, hwnd, msg, wParam, lParam);
 }
 
 bool InitializeImGui(IDirect3DDevice9* device) {
     wchar_t multiplayer[4] = {};
     g_multiplayerRestrictions = GetEnvironmentVariableW(L"TS3_MP_SPAWN", multiplayer, 4) == 1 && multiplayer[0] == L'1';
+    wchar_t buildDiagnostic[4]{};
+    g_buildShortcutEnabled = GetEnvironmentVariableW(L"TS3_MP_LOCAL_BUILD_DIAGNOSTIC", buildDiagnostic, 4) == 1 &&
+        buildDiagnostic[0] == L'1';
     if (g_initialized.load()) return true;
     bool expected = false;
     if (!g_installing.compare_exchange_strong(expected, true)) return false;
@@ -144,12 +200,35 @@ HRESULT __stdcall HookedEndScene(IDirect3DDevice9* device) {
             target->Release();
         }
         ImGui::NewFrame();
+        UpdateChatShortcuts();
         ChatOverlay::Render();
         ImGui::EndFrame();
         ImGui::Render();
         ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
     }
     return g_originalEndScene(device);
+}
+
+extern "C" __declspec(dllexport) uint32_t __cdecl TS3DriveKeys() {
+    if (!g_initialized.load() || !ActiveGameWindow() || !ChatOverlay::DriveModeActive() ||
+        ChatOverlay::WantsKeyboardInput()) return 0;
+    uint32_t keys = 0;
+    if (GetAsyncKeyState('W') & 0x8000) keys |= 1;
+    if (GetAsyncKeyState('S') & 0x8000) keys |= 2;
+    if (GetAsyncKeyState('A') & 0x8000) keys |= 4;
+    if (GetAsyncKeyState('D') & 0x8000) keys |= 8;
+    if (GetAsyncKeyState('Q') & 0x8000) keys |= 16;
+    if (ChatOverlay::MovementInputMode() == 2) {
+        if (GetAsyncKeyState(VK_SHIFT) & 0x8000) keys |= 2048;
+        return keys;
+    }
+    if (GetAsyncKeyState('H') & 0x8000) keys |= 32;
+    if (GetAsyncKeyState('R') & 0x8000) keys |= 64;
+    if (GetAsyncKeyState('T') & 0x8000) keys |= 128;
+    if (GetAsyncKeyState('Y') & 0x8000) keys |= 256;
+    if (GetAsyncKeyState('N') & 0x8000) keys |= 512;
+    if (GetAsyncKeyState('V') & 0x8000) keys |= 1024;
+    return keys;
 }
 
 HRESULT __stdcall HookedReset(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS* params) {
@@ -225,6 +304,7 @@ bool Install() {
         MH_Uninitialize();
         return false;
     }
+    DriveVisualPose::InstallSceneHook();
     if (MH_EnableHook(MH_ALL_HOOKS) != MH_OK) {
         Logger::Error("Failed to enable Direct3D 9 hooks.");
         MH_Uninitialize();

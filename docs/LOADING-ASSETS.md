@@ -34,13 +34,13 @@ The generated `TS3MultiplayerLoadingScreen.package` contains the image plus loca
 
 ## Change the captions
 
-Edit the ten strings in [`loading-text.json`](../loading-text.json), then run:
+Edit the ten English strings in [`loading-text.json`](../loading-text.json) and their translations at the same positions in [`loading-text-translations.json`](../loading-text-translations.json). Build the captions with this command.
 
 ```powershell
 node .\scripts\create-loading-assets.js text "C:\path\to\The Sims 3" .\loading-text.json
 ```
 
-The game selects captions in its own order, so every entry should make sense independently. Keep each entry short and on one line. The builder creates a sparse English string table containing only the ten replacement strings. See [LOADING-TEXT.md](LOADING-TEXT.md) for the resource keys and observed behavior.
+The game selects captions in its own order. Keep each entry short, on one line and understandable by itself. The default build writes ten replacement captions to each of four sparse STBL resources for English, Brazilian Portuguese, Spanish (Spain) and Spanish (Mexico). [Loading caption keys and custom input format](LOADING-TEXT.md)
 
 ## Output and installation
 

@@ -3,6 +3,7 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const {applyPolicyText, validatePolicyText} = require('./session-policy');
+const {localizedGameFolder} = require('./game-locales');
 
 const RESOURCE_CONFIG = 'Priority 500\r\nPackedFile Packages/TS3MultiplayerObservation.package\r\n';
 const MUSIC_PACKAGE_NAME = 'TS3MultiplayerLoadingMusic.package';
@@ -29,17 +30,20 @@ function regularFile(filename, maximum) {
   const info = fs.lstatSync(filename);
   if (!info.isFile() || info.size > maximum) throw Error(`Arquivo do perfil invalido: ${filename}`);
 }
-function noTreeLinks(directory) {
+function noTreeLinks(directory, allowedAlias, expectedTarget) {
   for (const entry of fs.readdirSync(directory, {withFileTypes: true})) {
     const filename = path.join(directory, entry.name), info = fs.lstatSync(filename);
-    if (info.isSymbolicLink()) throw Error(`Limpeza recusada: link dentro do perfil temporario: ${filename}`);
-    if (info.isDirectory()) noTreeLinks(filename);
+    if (info.isSymbolicLink()) {
+      if (filename === allowedAlias && fs.realpathSync(filename) === expectedTarget) continue;
+      throw Error(`Limpeza recusada: link dentro do perfil temporario: ${filename}`);
+    }
+    if (info.isDirectory()) noTreeLinks(filename, allowedAlias, expectedTarget);
     else if (!info.isFile()) throw Error(`Limpeza recusada: arquivo especial no perfil temporario: ${filename}`);
   }
 }
 
 function createRuntimeProfile(sourceDocuments, {packageSource = path.resolve(__dirname, '../artifacts/TS3MultiplayerObservation-v35.package'),
-  musicSource = null, textSource = null, screenSource = null, fullscreen = false,
+  musicSource = null, textSource = null, screenSource = null, fullscreen = false, locale = process.env.TS3_GAME_LOCALE,
   runtimeRoot = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'TS3Multiplayer/runtime')} = {}) {
   sourceDocuments = path.resolve(sourceDocuments); runtimeRoot = path.resolve(runtimeRoot); packageSource = path.resolve(packageSource);
   if (musicSource) musicSource = path.resolve(musicSource);
@@ -67,6 +71,8 @@ function createRuntimeProfile(sourceDocuments, {packageSource = path.resolve(__d
   fs.mkdirSync(runtimeRoot, {recursive: true});
   const id = crypto.randomUUID(), directory = path.join(runtimeRoot, id);
   const documents = path.join(directory, 'Documents'), gameDirectory = path.join(documents, 'Electronic Arts/The Sims 3');
+  const localizedFolder = localizedGameFolder(locale);
+  const gameFolderAlias = localizedFolder ? path.join(documents, 'Electronic Arts', localizedFolder) : null;
   const marker = path.join(directory, MARKER);
   let disposed = false;
   function verifyIdentity() {
@@ -81,7 +87,9 @@ function createRuntimeProfile(sourceDocuments, {packageSource = path.resolve(__d
   function verify() {
     if (disposed) throw Error('Perfil temporario ja encerrado.');
     verifyIdentity();
-    noTreeLinks(directory);
+    noLinks(gameDirectory);
+    noTreeLinks(directory, gameFolderAlias, gameFolderAlias && fs.realpathSync(gameDirectory));
+    if (gameFolderAlias && !fs.lstatSync(gameFolderAlias).isSymbolicLink()) throw Error('Invalid localized runtime folder alias.');
     const expectedEntries = [
       [gameDirectory, ['Library', 'Mods', 'Options.ini', 'Saves']],
       [path.join(gameDirectory, 'Mods'), ['Packages', 'Resource.cfg']],
@@ -128,7 +136,8 @@ function createRuntimeProfile(sourceDocuments, {packageSource = path.resolve(__d
     if (disposed) return false;
     try {fs.lstatSync(directory);} catch (error) {if (error.code === 'ENOENT') {disposed = true; return false;} throw error;}
     verifyIdentity();
-    noTreeLinks(directory);
+    noLinks(gameDirectory);
+    noTreeLinks(directory, gameFolderAlias, gameFolderAlias && fs.existsSync(gameDirectory) ? fs.realpathSync(gameDirectory) : null);
     fs.rmSync(directory, {recursive: true, force: false}); disposed = true;
     return true;
   }
@@ -136,6 +145,7 @@ function createRuntimeProfile(sourceDocuments, {packageSource = path.resolve(__d
   try {
     fs.writeFileSync(marker, JSON.stringify({version: 1, id, sourceDocuments}) + '\n', {flag: 'wx'});
     for (const subdirectory of ['Saves', 'Library', 'Mods/Packages']) fs.mkdirSync(path.join(gameDirectory, subdirectory), {recursive: true});
+    if (gameFolderAlias) fs.symlinkSync(gameDirectory, gameFolderAlias, 'junction');
     fs.writeFileSync(path.join(gameDirectory, 'Options.ini'), options, {flag: 'wx'});
     fs.writeFileSync(path.join(gameDirectory, 'Mods/Resource.cfg'), resourceConfig, {flag: 'wx'});
     fs.copyFileSync(packageSource, path.join(gameDirectory, 'Mods/Packages/TS3MultiplayerObservation.package'), fs.constants.COPYFILE_EXCL);

@@ -59,7 +59,7 @@ namespace TS3MultiplayerObservation
         private static bool NetworkTravelKind(InteractionInstance interaction, out string kind, out Vector3 requested, out Lot lot)
         {
             kind = null; requested = Vector3.Invalid; lot = null;
-            Terrain.GoHere go = interaction as Terrain.GoHere;
+            Terrain.GoHere go = NetworkTerrainWalking(interaction);
             if (go != null)
             { kind = "go-here"; requested = go.GetTargetPosition(); lot = LotManager.GetLotAtPoint(requested); return true; }
             if (interaction is VisitLot || interaction is VisitCommunityLot)
@@ -74,7 +74,17 @@ namespace TS3MultiplayerObservation
         }
 
         private static bool NetworkTravelAvoidVehicles(InteractionInstance interaction)
-        { return interaction is Terrain.GoHere || interaction is VisitLot || interaction is VisitCommunityLot; }
+        { return NetworkTerrainWalking(interaction) != null || interaction is VisitLot || interaction is VisitCommunityLot; }
+
+        private static Terrain.GoHere NetworkTerrainWalking(InteractionInstance interaction)
+        {
+            Terrain.GoHere go = interaction as Terrain.GoHere;
+            if (go == null) return null;
+            // Both native swim interactions derive from GoHere, but their
+            // Run methods plan portal transitions and own the swim posture.
+            string type = go.GetType().FullName;
+            return type == "Sims3.Gameplay.Pools.SwimHere" || type == "Sims3.Gameplay.Pools.DoggySwimHere" ? null : go;
+        }
 
         private static void ConfigureNetworkTravelPosture(InteractionInstance interaction)
         {
@@ -232,7 +242,13 @@ namespace TS3MultiplayerObservation
                     {
                         if (!NetworkTravelActorSafe(actor, interaction)) return RejectBusyNetworkTravel(interaction, sim, source, actor);
                         if (!FindNetworkTravelDestination(actor, kind, requested, lot, out plan.Destination, out plan.Forward))
-                            throw new InvalidOperationException("no safe routable teleport destination was found");
+                        {
+                            Log("network travel destination unavailable sim=" + sim + " id=" + source +
+                                " requested=" + requested + " lot=" + plan.Lot);
+                            NotifyWireLifecycle(sim, source, 3, actor);
+                            StopWireGroup(GetWireAction(sim, source), 3);
+                            return false;
+                        }
                     }
                     ValidateNetworkTravelFields(plan);
                     ValidateNetworkTravelIntent(plan, interaction);

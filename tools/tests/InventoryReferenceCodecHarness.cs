@@ -10,16 +10,26 @@ using Sims3.Gameplay.Controllers;
 using Sims3.Gameplay.Interactions;
 using Sims3.Gameplay.Interfaces;
 using Sims3.Gameplay.Objects.Electronics;
+using Sims3.Gameplay.Objects.Vehicles;
 using Sims3.SimIFace;
 
 namespace TS3MultiplayerObservation
 {
     public partial class Bootstrap
     {
+        // The selected codec also contains singleton reconstruction branches;
+        // these interactions are never exercised by this reference-only fixture.
+        private static class ManualDrive { public static readonly InteractionDefinition Singleton=null; }
+        private static class RideAlong { public static readonly InteractionDefinition Singleton=null; }
+        private static class LeaveRide { public static readonly InteractionDefinition Singleton=null; }
+        private static class ManualDriveCar { public static readonly InteractionDefinition Singleton=null; }
+        private static class RideAlongCar { public static readonly InteractionDefinition Singleton=null; }
         private const ulong PlayerNetworkBase=0x5453335000000000UL;
+        private const ulong DriveCarNetworkOffset=0x100UL;
         private static bool PlayerModeEnabled=true;
         private static readonly Dictionary<int,Household> sPlayerHouseholds=new Dictionary<int,Household>();
         private static readonly Dictionary<ulong,IGameObject> FixtureObjects=new Dictionary<ulong,IGameObject>();
+        private static readonly Dictionary<ulong,CarOwnable> sDriveCars=new Dictionary<ulong,CarOwnable>();
         private static readonly Dictionary<ulong,SimDescription> FixtureSims=new Dictionary<ulong,SimDescription>();
         private static readonly Dictionary<SimDescription,ulong> FixtureSimIds=new Dictionary<SimDescription,ulong>();
         private static readonly Dictionary<Sim,ulong> FixtureActors=new Dictionary<Sim,ulong>();
@@ -32,8 +42,18 @@ namespace TS3MultiplayerObservation
         private static void Log(string value) { }
         private static ulong NetworkSimId(SimDescription value) { return FixtureSimIds[value]; }
         private static SimDescription FindNetworkSim(ulong id) { SimDescription value;return FixtureSims.TryGetValue(id,out value)?value:null; }
-        private static IGameObject FindNetworkObject(ulong id) { IGameObject value;return FixtureObjects.TryGetValue(id,out value)?value:null; }
-        private static ulong NetworkObjectId(IGameObject value) { return value.ObjectId.Value; }
+        private static IGameObject FindNetworkObject(ulong id)
+        {
+            if(id>PlayerNetworkBase+DriveCarNetworkOffset&&id<=PlayerNetworkBase+DriveCarNetworkOffset+8)
+            {CarOwnable car;return sDriveCars.TryGetValue(id-DriveCarNetworkOffset,out car)?car:null;}
+            IGameObject value;return FixtureObjects.TryGetValue(id,out value)?value:null;
+        }
+        private static ulong NetworkObjectId(IGameObject value)
+        {
+            foreach(KeyValuePair<ulong,CarOwnable> pair in sDriveCars)
+                if(Object.ReferenceEquals(pair.Value,value))return pair.Key+DriveCarNetworkOffset;
+            return value.ObjectId.Value;
+        }
         // Native world/inventory lookups are fixture boundaries. The production
         // encoder, decoder, identity registry, schemas and tag validation run intact.
         private static bool TryGetNetworkInventoryIdentity(IGameObject value,out ulong owner,out ulong token)
@@ -100,6 +120,13 @@ namespace TS3MultiplayerObservation
             Reject(Tokens("inventory",origin.ToString(),UInt64.MaxValue.ToString(),WireTypeId(typeof(PhoneCell))),"invalid inventory token fails");
             Require(((ObjectGuid)Decode(Encode(new ObjectGuid(0)))).Value==0&&((ObjectGuid)Decode(Encode(new ObjectGuid(UInt64.MaxValue)))).Value==UInt64.MaxValue,"zero and invalid raw GUID sentinels are preserved");
             Require(((ObjectGuid)Decode(Encode(new ObjectGuid(123456789)))).Value==123456789,"unresolved nonlogical raw GUID remains unchanged");
+            CarOwnable driveCar=(CarOwnable)FreshGameObject(typeof(CarSedan),313);
+            sDriveCars[origin]=driveCar;
+            RememberNetworkInventoryObject(origin,token+1,driveCar);
+            string drivePayload=Encode(driveCar);
+            Require(drivePayload.StartsWith("4:game"),"registered drive sedan takes logical game identity before transient inventory token");
+            Require(Object.ReferenceEquals(Decode(drivePayload),driveCar),"logical drive sedan resolves despite transient inventory registration");
+            sDriveCars.Clear();
             Reject(Tokens("guidref","null"),"guidref requires an actual IGameObject");
             Reject(Tokens("guidref","int",WireTypeId(typeof(ulong)),"901"),"guidref rejects a number masquerading as an object");
 

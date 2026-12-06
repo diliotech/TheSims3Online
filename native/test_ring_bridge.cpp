@@ -287,6 +287,20 @@ static void TestProfileIsolation(const wchar_t* fixture) {
     printf("Isolated native profiles: %u checks passed; matching paths, required hooks, per-process mutex Create/Open and stubbed fail-stop.\n", profileChecks);
 }
 int main() {
+    SetEnvironmentVariableW(L"TS3_LAUNCHER_LANGUAGE", L"en");
+    SetEnvironmentVariableW(L"TS3_GAME_LOCALE", L"pt-br");
+    const auto& portuguese = RingBridgeWords();
+    Require(wcsstr(ManagedFailureWords(portuguese, L"PLAYER_CREATION_CANCELED"), L"sessão") != nullptr,
+        "Portuguese game locale overrides the English launcher for fatal dialogs");
+    SetEnvironmentVariableW(L"TS3_GAME_LOCALE", L"es-mx");
+    const auto& spanish = RingBridgeWords();
+    Require(wcsstr(ManagedFailureWords(spanish, L"BASE_GAME_REQUIRED"), L"juego base") != nullptr,
+        "Mexican Spanish uses the Spanish fatal dialog strings");
+    SetEnvironmentVariableW(L"TS3_GAME_LOCALE", L"fr-fr");
+    Require(wcsstr(RingBridgeWords().managedFailure, L"multiplayer") != nullptr,
+        "additional game locales without native translations use English");
+    SetEnvironmentVariableW(L"TS3_GAME_LOCALE", nullptr);
+    SetEnvironmentVariableW(L"TS3_LAUNCHER_LANGUAGE", nullptr);
     const uint32_t serverControls[] = {0xffffffad, 0xffffffc2, 0xffffffc3, 0xffffffc4, 0xffffffc6};
     for (uint32_t type : serverControls) {
         Require(RelayControlOriginValid(type, "0-0", 123), "server control accepted");

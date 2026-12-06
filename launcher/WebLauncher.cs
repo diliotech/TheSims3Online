@@ -20,8 +20,13 @@ namespace TheSims3OnlineLauncher
         {
             Dictionary<string, Dictionary<string, string>> sections = new Dictionary<string, Dictionary<string, string>>();
             string current = "";
-            foreach (string raw in File.ReadAllLines(Path.Combine(root, "launcher", "strings.txt"), Encoding.UTF8))
+            string catalog = Path.Combine(root, "launcher", "strings.txt");
+            using (var stream = File.Exists(catalog) ? File.OpenRead(catalog) :
+                typeof(LauncherStrings).Assembly.GetManifestResourceStream("LauncherStrings"))
+            using (var reader = new StreamReader(stream, Encoding.UTF8))
             {
+              for (string raw; (raw = reader.ReadLine()) != null; )
+              {
                 string line = raw.Trim();
                 if (line.Length == 0 || line.StartsWith("#")) continue;
                 if (line.StartsWith("[") && line.EndsWith("]"))
@@ -36,6 +41,7 @@ namespace TheSims3OnlineLauncher
                 string key = line.Substring(0, equals);
                 if (sections[current].ContainsKey(key)) throw new InvalidDataException("Duplicate translation: " + key);
                 sections[current][key] = line.Substring(equals + 1);
+              }
             }
             if (!sections.ContainsKey(language)) throw new InvalidDataException("Missing language: " + language);
             return sections[language];
@@ -73,7 +79,7 @@ namespace TheSims3OnlineLauncher
                     Console.Error.WriteLine("Missing: " + file);
                     return 1;
                 }
-                MessageBox.Show("TheSims3Online: missing file\n" + file, "TheSims3Online");
+                MessageBox.Show(LauncherStrings.Load(root, LauncherForm.Language())["missingFile"] + "\n" + file, "TheSims3Online");
                 return 1;
             }
             if (args.Length > 0 && args[0] == "--self-test")
@@ -91,7 +97,7 @@ namespace TheSims3OnlineLauncher
                 Dictionary<string, string> words = LauncherStrings.Load(root, language);
                 MessageBox.Show(words["installingWebView"], "TheSims3Online", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 string error;
-                if (!InstallRuntime(out error))
+                if (!InstallRuntime(words, out error))
                 {
                     MessageBox.Show(words["installWebViewFailed"] + "\n" + error + "\n" + Bootstrapper,
                         "TheSims3Online", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -111,7 +117,7 @@ namespace TheSims3OnlineLauncher
             catch (FileNotFoundException) { return false; }
         }
 
-        private static bool InstallRuntime(out string error)
+        private static bool InstallRuntime(Dictionary<string, string> words, out string error)
         {
             string file = Path.Combine(Path.GetTempPath(), "TS3Online-WebView2-" + Guid.NewGuid().ToString("N") + ".exe");
             try
@@ -126,16 +132,16 @@ namespace TheSims3OnlineLauncher
                     if (!installer.WaitForExit(5 * 60 * 1000))
                     {
                         try { installer.Kill(); } catch (InvalidOperationException) { }
-                        error = "Installation timed out.";
+                        error = words["runtimeTimeout"];
                         return false;
                     }
                     if (installer.ExitCode != 0)
                     {
-                        error = "Installer exit code: " + installer.ExitCode;
+                        error = String.Format(words["runtimeExitCode"], installer.ExitCode);
                         return false;
                     }
                 }
-                if (!RuntimeAvailable()) { error = "Runtime was not detected after installation."; return false; }
+                if (!RuntimeAvailable()) { error = words["runtimeNotDetected"]; return false; }
                 error = "";
                 return true;
             }
@@ -157,6 +163,13 @@ namespace TheSims3OnlineLauncher
         private string publicRoomId = "";
         private Process directoryProcess;
         private string language;
+        private string gameLocale = "";
+        private readonly List<string> gameLocales = new List<string>();
+        private static string GameLocalePath
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "TheSims3Online", "launcher-game-locale.txt"); }
+        }
         private string mode = "join";
         private string hostNetwork = "internet";
         private string virtualIp = "";
@@ -184,6 +197,7 @@ namespace TheSims3OnlineLauncher
         private bool gameClosing;
         private bool testMode;
         private readonly List<int> gamePids = new List<int>();
+        private readonly Dictionary<int, int> gameStages = new Dictionary<int, int>();
         private readonly Dictionary<int, DateTime> gameStartTimes = new Dictionary<int, DateTime>();
         private bool publicVisible;
         private bool gameStartRequested;
@@ -210,6 +224,13 @@ namespace TheSims3OnlineLauncher
             directoryUrl = LoadDirectoryUrl();
             if (directoryUrl.Length > 0) directoryStatus = "checking";
             name = LoadName();
+            try
+            {
+                string saved = File.ReadAllText(GameLocalePath).Trim();
+                gameLocale = saved.ToLowerInvariant();
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
             pageUri = new Uri(Path.Combine(root, "launcher", "ui", "index.html")).AbsoluteUri;
             Text = "TheSims3Online";
             ClientSize = new System.Drawing.Size(1024, 690);
@@ -268,7 +289,7 @@ namespace TheSims3OnlineLauncher
 
         private void BrowserError(string detail)
         {
-            MessageBox.Show(this, "WebView2: " + detail, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, strings["webViewFailed"] + "\n" + detail, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
             Close();
         }
 
@@ -297,7 +318,35 @@ namespace TheSims3OnlineLauncher
                 return;
             }
             if (action == "dismiss") { errorTitle = errorDetail = ""; SendState(); return; }
+            if (action == "update" && !busy && !ready && !running)
+            {
+                busy = true; lastError = ""; status = "checkingUpdate"; SendState();
+                if (RunNode(Quote(Path.Combine(root, "tools", "launcher-update.js")), null, delegate(int exit)
+                {
+                    busy = false;
+                    if (exit == 10) { Close(); return; }
+                    status = exit == 0 ? "noUpdate" : "";
+                    if (exit != 0) ShowError("updateFailed", lastError);
+                    SendState();
+                }) == null) { busy = false; status = ""; SendState(); }
+                return;
+            }
             if (action == "name" && raw is string) { name = (string)raw; return; }
+            if (action == "gameLocale" && raw is string && !busy && !ready && !running && sessionProcess == null)
+            {
+                string selected = (string)raw;
+                if (selected.Length != 0 && !gameLocales.Contains(selected)) return;
+                gameLocale = selected;
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(GameLocalePath));
+                    File.WriteAllText(GameLocalePath, gameLocale);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                SendState();
+                return;
+            }
             if (action == "virtualIp" && raw is string && ((string)raw).Length <= 15 && !busy && !ready)
             { virtualIp = (string)raw; return; }
             if (action == "selectGame" && gameCheckProcess == null)
@@ -305,7 +354,7 @@ namespace TheSims3OnlineLauncher
                 using (OpenFileDialog dialog = new OpenFileDialog())
                 {
                     dialog.Title = strings["chooseGame"];
-                    dialog.Filter = "TS3W.exe|TS3W.exe";
+                    dialog.Filter = "The Sims 3|TS3W.exe;TS3.exe";
                     if (dialog.ShowDialog(this) == DialogResult.OK) StartGameCheck(dialog.FileName);
                 }
                 return;
@@ -415,8 +464,8 @@ namespace TheSims3OnlineLauncher
         private void SendState()
         {
             if (webView.CoreWebView2 == null) return;
-            string state = json.Serialize(new {language, strings, mode, hostNetwork, virtualIp, name, status, busy, ready, running,
-                gameClosing, testMode, testGamesStarted = gamePids.Count,
+            string state = json.Serialize(new {language, gameLocale, gameLocales, strings, mode, hostNetwork, virtualIp, name, status, busy, ready, running,
+                gameClosing, testMode, testGamesStarted = gamePids.Count, stages = gamePids.ConvertAll(pid => gameStages.ContainsKey(pid) ? gameStages[pid] : 0),
                 invitePreview, gameStatus, internetStatus, gameMessage, gameVersion, errorTitle, errorDetail,
                 rooms, directoryStatus, publicVisible});
             webView.ExecuteScriptAsync("window.launcher && window.launcher.receive(" + state + ")");
@@ -439,6 +488,7 @@ namespace TheSims3OnlineLauncher
         {
             if (gameCheckProcess != null) return;
             gameStatus = "checking"; gameMessage = gameVersion = "";
+            gameLocales.Clear();
             SendState();
             string result = "";
             string script = Path.Combine(root, "tools", "check-launcher-game.js");
@@ -457,6 +507,11 @@ namespace TheSims3OnlineLauncher
                     gameMessage = TextValue(record, "message");
                     gameVersion = TextValue(record, "version");
                     gamePath = TextValue(record, "game");
+                    object availableLocales;
+                    if (record.TryGetValue("locales", out availableLocales) && availableLocales is System.Collections.IEnumerable)
+                        foreach (object locale in (System.Collections.IEnumerable)availableLocales)
+                            if (locale is string && Regex.IsMatch((string)locale, @"\A[a-z]{2,3}-[a-z]{2}\z"))
+                                gameLocales.Add((string)locale);
                     object needed;
                     setupNeeded = record.TryGetValue("setupNeeded", out needed) && needed is bool && (bool)needed;
                     if (exit != 0 || Array.IndexOf(new [] {"ready", "missing", "unsupported"}, gameStatus) < 0)
@@ -664,7 +719,7 @@ namespace TheSims3OnlineLauncher
                 {
                     using (OpenFileDialog dialog = new OpenFileDialog())
                     {
-                        dialog.Title = strings["chooseGame"]; dialog.Filter = "TS3W.exe|TS3W.exe";
+                        dialog.Title = strings["chooseGame"]; dialog.Filter = "The Sims 3|TS3W.exe;TS3.exe";
                         if (dialog.ShowDialog(this) == DialogResult.OK) { RunSetup(dialog.FileName); return; }
                     }
                 }
@@ -677,6 +732,7 @@ namespace TheSims3OnlineLauncher
 
         private void StartSession()
         {
+            gameStages.Clear();
             ready = false; running = false; publicVisible = false; gameStartRequested = false; stopRequested = false;
             endGameTimer.Stop(); gameClosing = false; gamePids.Clear(); gameStartTimes.Clear();
             closeWhenStopped = false; lastError = "";
@@ -709,6 +765,17 @@ namespace TheSims3OnlineLauncher
 
         private void HandleOutput(string line)
         {
+            Match progress = Regex.Match(line, @"\ATS3_LAUNCHER_STAGE\t([0-9]+)\t([1-5])\z");
+            if (progress.Success)
+            {
+                int pid;
+                if (int.TryParse(progress.Groups[1].Value, out pid) && gamePids.Contains(pid))
+                {
+                    gameStages[pid] = int.Parse(progress.Groups[2].Value);
+                    SendState();
+                }
+                return;
+            }
             if (line.StartsWith("TS3_LAUNCHER_READY\t", StringComparison.Ordinal))
             {
                 ready = true; busy = false;
@@ -855,7 +922,8 @@ namespace TheSims3OnlineLauncher
         private Process RunNode(string arguments, Action<string> onOutput, Action<int> onExit)
         {
             Process process = new Process();
-            process.StartInfo.FileName = "node.exe";
+            string bundledNode = Path.Combine(root, "runtime", "node.exe");
+            process.StartInfo.FileName = File.Exists(bundledNode) ? bundledNode : "node.exe";
             process.StartInfo.Arguments = arguments;
             process.StartInfo.WorkingDirectory = root;
             process.StartInfo.UseShellExecute = false;
@@ -864,6 +932,11 @@ namespace TheSims3OnlineLauncher
             process.StartInfo.RedirectStandardError = true;
             process.StartInfo.RedirectStandardInput = true;
             process.StartInfo.EnvironmentVariables["TS3_MP_PLAYER_NAME"] = name;
+            process.StartInfo.EnvironmentVariables["TS3_LAUNCHER_LANGUAGE"] = language;
+            process.StartInfo.EnvironmentVariables["TS3_GAME_LOCALE"] = gameLocales.Contains(gameLocale) ? gameLocale : "";
+            process.StartInfo.EnvironmentVariables["TS3_LOCAL_TEST_PLAYER_1"] = String.Format(strings["testPlayer"], 1);
+            process.StartInfo.EnvironmentVariables["TS3_LOCAL_TEST_PLAYER_2"] = String.Format(strings["testPlayer"], 2);
+            process.StartInfo.EnvironmentVariables["TS3_LAUNCHER_PROGRESS"] = "1";
             if (directoryUrl.Length > 0) process.StartInfo.EnvironmentVariables["TS3_PUBLIC_DIRECTORY_URL"] = directoryUrl;
             process.StartInfo.EnvironmentVariables["TS3_PUBLIC_ROOM_LANGUAGE"] = language;
             process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e)

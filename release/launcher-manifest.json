@@ -2,8 +2,8 @@
   "files": [
     {
       "file": "release/TheSims3OnlineLauncher.exe",
-      "bytes": 152576,
-      "sha256": "9f15f0f6eac0c9c6cc4f292fa2daaf4744ea859b99a9f6d599fd76538e6e55dd"
+      "bytes": 171520,
+      "sha256": "7b4508704f62b5260933b28abc14d1f387f454cd3ae74a204b4fbf8a5180a6c0"
     },
     {
       "file": "assets/launcher/logo.png",
@@ -27,23 +27,23 @@
     },
     {
       "file": "launcher/ui/index.html",
-      "bytes": 5949,
-      "sha256": "4ac65f287d4e1da93449d1a7c59b4ee16e565f5741183090cf7109b4a580cf5e"
+      "bytes": 6253,
+      "sha256": "c1f1a80f856286234797057c201278526994e3c07ab63ce1e17ac34550740770"
     },
     {
       "file": "launcher/ui/style.css",
-      "bytes": 11045,
-      "sha256": "fbac9d31038c8ea80873173435b5ed4bdfb95bf9a905f6d7810a8b2b9fe88727"
+      "bytes": 11308,
+      "sha256": "52a090d5467cc1d543d844a90ce25d34f79248d9396e497fc864d1869a918b61"
     },
     {
       "file": "launcher/ui/app.js",
-      "bytes": 12399,
-      "sha256": "b96b40d79a44ee4e82cafb3285269b3ea101a8a7ba4891736142708e778c7910"
+      "bytes": 14033,
+      "sha256": "0bb978661174977477abcc3dbf6a34edc8b6e3b41f14fce50ea4f502df2789b2"
     },
     {
       "file": "launcher/strings.txt",
-      "bytes": 11941,
-      "sha256": "cc0d353b6b97243d436a79c27bb420092454f227e684a9588ace1edb506216b5"
+      "bytes": 15137,
+      "sha256": "5affcc5282b16b568ecbe2bcf725c24e2f82395877762ea78bc4c8f9106f3953"
     },
     {
       "file": "release/Microsoft.Web.WebView2.Core.dll",

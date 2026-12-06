@@ -83,6 +83,20 @@ namespace TS3MultiplayerObservation
         private static long WorldClockTolerance()
         { return Math.Max(2L, SimClock.ConvertToTicks(1f, TimeUnit.Minutes)); }
 
+        private static bool SessionClockCanRunInCurrentMode()
+        {
+            if (GameStates.IsLiveState) return true;
+#if NATIVE_BUY_TRIAL
+#if NATIVE_BUILD_TRACE
+            return NativeBuyTrialActive() && NativeBuildBuyStateMatches();
+#else
+            return GameStates.IsBuyState && NativeBuyTrialActive();
+#endif
+#else
+            return false;
+#endif
+        }
+
         private static long WorldClockTarget(DateTime now)
         {
             double elapsed = Math.Max(0, (now - sWorldClockReferenceAt).TotalSeconds);
@@ -95,7 +109,8 @@ namespace TS3MultiplayerObservation
         private static void PollSessionClock()
         {
             LockSessionSpeed();
-            if (!sSessionClockStarted || !PlayerNetworkTransportEnabled || !PlayerModeEnabled || !sNetworkWorldReady || MultiplayerSessionFailed || !GameStates.IsLiveState) return;
+            if (!sSessionClockStarted || !PlayerNetworkTransportEnabled || !PlayerModeEnabled ||
+                !sNetworkWorldReady || MultiplayerSessionFailed || !SessionClockCanRunInCurrentMode()) return;
             if (Sims3.Gameplay.Gameflow.CurrentGameSpeed != Sims3.SimIFace.Gameflow.GameSpeed.Normal) return;
             try
             {
@@ -246,7 +261,7 @@ namespace TS3MultiplayerObservation
             {
                 RestorePlayerNormalSpeed();
                 if (Sims3.Gameplay.Gameflow.CurrentGameSpeed != Sims3.SimIFace.Gameflow.GameSpeed.Normal) return;
-                if (!sPlayerSelected || !GameStates.IsLiveState) return;
+                if (!sPlayerSelected || !SessionClockCanRunInCurrentMode()) return;
                 if (!Sims3.Gameplay.Gameflow.GameSpeedLocked)
                 {
                     // This API sets the engine lock and notifies the UI with

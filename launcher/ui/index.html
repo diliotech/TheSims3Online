@@ -24,7 +24,7 @@
       <img class="logo" src="../../assets/launcher/logo.png" alt="The Sims 3 Online">
     </section>
 
-    <section class="card" aria-label="Multiplayer launcher">
+    <section class="card" aria-labelledby="heading">
       <h1 id="heading"></h1>
       <p class="subheading" id="subheading"></p>
       <div class="checks">
@@ -37,6 +37,13 @@
         <label for="name" id="name-label"></label>
         <input id="name" maxlength="24" autocomplete="name" spellcheck="false">
         <div id="name-hint" class="validation" hidden></div>
+      </div>
+
+      <div class="game-language">
+        <label for="game-locale" id="game-locale-label"></label>
+        <select id="game-locale">
+          <option value=""></option>
+        </select>
       </div>
 
       <div class="tabs" role="tablist">
@@ -65,7 +72,7 @@
 
         <div id="host-section" class="mode-section" hidden>
           <div id="host-create">
-            <div class="network-options" role="radiogroup" aria-label="Network">
+            <div class="network-options" id="network-options" role="radiogroup">
               <button id="network-lan" type="button"></button>
               <button id="network-virtual" type="button"></button>
               <button id="network-internet" type="button"></button>
@@ -99,6 +106,7 @@
   </main>
 
   <footer class="launcher-footer">
+    <button id="check-update" class="test-button" type="button"></button>
     <button id="local-test" class="test-button" type="button">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M8 8h8v9a4 4 0 0 1-8 0V8Z"></path>
@@ -122,7 +130,7 @@
       <div class="error-icon">!</div>
       <h2 id="error-title"></h2>
       <p id="error-description"></p>
-      <textarea id="error-detail" readonly></textarea>
+      <textarea id="error-detail" aria-labelledby="error-description" readonly></textarea>
       <div class="error-actions">
         <button id="copy-error" class="small-button" type="button"></button>
         <button id="dismiss-error" class="primary host-primary" type="button"></button>

@@ -4,16 +4,16 @@ const crypto = require('node:crypto');
 
 const root = path.resolve(__dirname, '..');
 const name = 'TS3MultiplayerObservation-v35.package';
-// Public candidate is built from source without the separate NoIntro asset.
-const source = path.join(root, 'artifacts/github-build/TS3MultiplayerObservation-no-nointro.package');
+const source = path.join(root, 'artifacts', name);
+require('./embed-nointro').verifyEmbeddedNoIntro(source);
 const destination = path.join(root, 'release', name);
 const manifest = path.join(root, 'release', 'manifest.json');
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const bytes = fs.readFileSync(source);
 fs.mkdirSync(path.dirname(destination), {recursive: true});
 const result = {file: `release/${name}`, bytes: bytes.length, sha256: hash(bytes),
-  source: 'artifacts/github-build/TS3MultiplayerObservation-no-nointro.package', includesNoIntro: false,
-  scope: 'Package compilado do mod sem NoIntro; bridge, overlay, S3MM e save nao incluidos.'};
+  source: 'artifacts/' + name, includesNoIntro: true,
+  scope: 'Multiplayer mod with all 14 reviewed NoIntroMaxis video replacements and 23 STBL locale tables, with English fallback for untranslated strings.'};
 const existing = fs.existsSync(manifest) ? JSON.parse(fs.readFileSync(manifest, 'utf8')) : null;
 if (existing && existing.file !== result.file) throw Error('O manifesto aponta para outro package.');
 if (fs.existsSync(destination) && !fs.readFileSync(destination).equals(bytes)) {

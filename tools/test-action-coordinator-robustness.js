@@ -62,6 +62,16 @@ function prepareSuccessor(f, claims = ['sim:1', 'object:next']) {
   check(f.coordinator.propose(next, ['sim:1'], ['A', 'B']).granted, false, 'departed source command remains terminal');
 }
 
+{
+  const f = fixture(), ride = {...event(3), rideDriver: '2'};
+  check(f.coordinator.propose(ride, ['sim:1'], ['A', 'B']).granted, true);
+  f.coordinator.depart('B', '2');
+  check(f.rejected, [['3', 'participant-disconnected']], 'driver loss stops the ride even without a driver claim');
+  check(f.coordinator.propose(ride, ['sim:1'], ['A']).granted, false, 'stopped group cannot restart while waiting for its drain');
+  f.coordinator.drained(ride, 'A');
+  check(f.finalized, ['3']);
+}
+
 // Network retries preserve the original recipients. A queued interaction
 // remains pending for the real duration of the action before it.
 {

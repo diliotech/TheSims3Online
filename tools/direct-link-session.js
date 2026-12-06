@@ -92,10 +92,16 @@ function stopped({stdin = false} = {}) {
   });
 }
 
-function startGame(serverUrl, room, {launcher = false} = {}) {
+// The local reverse proxy picks a fresh TCP port every time the same
+// invitation is opened. Scope recovery to that invitation's remote origin.
+function bridgeIdentity(invite) {
+  return crypto.createHash('sha256').update(JSON.stringify([new URL(invite.publicUrl).origin, invite.room,
+    invite.secret || 'directory-ticket'])).digest('hex');
+}
+function startGame(serverUrl, room, {launcher = false, bridge = ''} = {}) {
   const child = spawn(process.execPath, [require.resolve('./start-network-game')], {
     env: {...process.env, TS3_MP_SERVER_URL: serverUrl, TS3_MP_ROOM_ID: room,
-      TS3_LAUNCHER_FULLSCREEN: launcher ? '1' : '0'},
+      TS3_MP_BRIDGE_IDENTITY: bridge, TS3_LAUNCHER_FULLSCREEN: launcher ? '1' : '0'},
     stdio: 'inherit', windowsHide: true,
   });
   const done = new Promise((resolve, reject) => {
@@ -207,7 +213,7 @@ async function joinResolved(invite, play, launcher = false) {
       console.log('Link verificado. Para abrir o jogo, execute novamente com --play.');
       return;
     }
-    const game = startGame(bridge.serverUrl, invite.room, {launcher});
+    const game = startGame(bridge.serverUrl, invite.room, {launcher, bridge: bridgeIdentity(invite)});
     for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => game.child.kill(signal));
     const result = await game.done;
     if (result.code) process.exitCode = result.code;
@@ -279,4 +285,4 @@ if (require.main === module) {
   action.catch(error => {console.error(error.message); process.exitCode = 1;});
 }
 
-module.exports = {invitation, invitationCode, parseInvitation, virtualAddress, parseLocalInvitation};
+module.exports = {invitation, invitationCode, parseInvitation, virtualAddress, parseLocalInvitation, bridgeIdentity};

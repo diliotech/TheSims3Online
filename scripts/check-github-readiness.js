@@ -32,7 +32,7 @@ for (const relative of candidates) {
   const file = path.join(root, relative);
   const stat = fs.statSync(file);
   const name = relative.replaceAll('\\', '/');
-  if (forbidden.test(relative) && name !== approvedPackage && !approvedNative.has(name) &&
+  if (forbidden.test(relative) && name !== approvedPackage && name !== 'probe/resources/NoIntroMaxis.package' && !approvedNative.has(name) &&
       name !== approvedObserver && !approvedBaseline.has(name) && !approvedLoadingFiles.has(name) &&
       !approvedLauncherFiles.has(name))
     problems.push(`${relative}: binary, generated or private extension`);
@@ -75,6 +75,9 @@ if (candidates.includes(approvedPackage)) {
   const crypto = require('node:crypto');
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'release/manifest.json'), 'utf8'));
   const bytes = fs.readFileSync(path.join(root, approvedPackage));
+  if (manifest.includesNoIntro !== true) problems.push('Release must include NoIntroMaxis');
+  try {require('../tools/embed-nointro').verifyEmbeddedNoIntro(path.join(root, approvedPackage));}
+  catch (error) {problems.push(error.message);}
   const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
   if (manifest.sha256 !== sha256 || manifest.bytes !== bytes.length)
     problems.push(`${approvedPackage}: manifest hash or size mismatch`);
@@ -110,6 +113,8 @@ const nativeManifestPath = path.join(root, 'release/native-manifest.json');
 if (fs.existsSync(nativeManifestPath)) {
   const crypto = require('node:crypto');
   const manifest = JSON.parse(fs.readFileSync(nativeManifestPath, 'utf8'));
+  const expectedFiles = new Set([...approvedNative, 'release/TS3ChatOverlay-strings.txt',
+    'release/IMGUI-LICENSE.txt', 'release/MINHOOK-LICENSE.txt']);
   for (const entry of manifest.files) {
     if (!candidates.includes(entry.file)) problems.push(`${entry.file}: native release file not in Git candidates`);
     const file = path.join(root, entry.file);
@@ -118,7 +123,9 @@ if (fs.existsSync(nativeManifestPath)) {
     if (bytes.length !== entry.bytes || crypto.createHash('sha256').update(bytes).digest('hex') !== entry.sha256)
       problems.push(`${entry.file}: native manifest hash or size mismatch`);
   }
-  if (manifest.files.length !== 5) problems.push('release/native-manifest.json: expected three binaries and two notices');
+  if (manifest.files.length !== expectedFiles.size ||
+      manifest.files.some(entry => !expectedFiles.delete(entry.file)))
+    problems.push('release/native-manifest.json: expected three binaries, the chat catalog and two notices');
 }
 const launcherManifestPath = path.join(root, 'release/launcher-manifest.json');
 if (!fs.existsSync(launcherManifestPath)) problems.push('release/launcher-manifest.json: missing');

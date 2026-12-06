@@ -12,6 +12,7 @@ using Sims3.Gameplay.Controllers;
 using Sims3.Gameplay.Core;
 using Sims3.Gameplay.Interactions;
 using Sims3.Gameplay.Interfaces;
+using Sims3.Gameplay.Objects.Vehicles;
 using Sims3.Gameplay.Socializing;
 using Sims3.Gameplay.Utilities;
 using Sims3.SimIFace;
@@ -112,7 +113,8 @@ namespace TS3MultiplayerObservation
         private static bool WireAssemblyAllowed(string name)
         {
             return name == "mscorlib" || name == "System" || name == "SimIFace" || name == "ScriptCore" ||
-                name == "Sims3GameplaySystems" || name == "Sims3GameplayObjects" || name == "Sims3StoreObjects" || name == "Sims3Metadata" || name == "UI";
+                name == "Sims3GameplaySystems" || name == "Sims3GameplayObjects" || name == "Sims3StoreObjects" || name == "Sims3Metadata" || name == "UI" ||
+                name == "TS3MultiplayerObservation";
         }
 
         private static bool WireClosedTypeAllowed(Type type, int depth)
@@ -168,6 +170,8 @@ namespace TS3MultiplayerObservation
         // same schema even when a field has not been populated on one peer yet.
         private static bool WireInstanceDataField(FieldInfo field)
         {
+            // Manual walk is parameterless. Its fields belong to each local execution.
+            if (field.DeclaringType == typeof(ManualWalk)) return false;
             // These are runtime handsets created by PlaceCall/Answer, not the
             // selected phone. Their IDs are private to one execution.
             string owner = field.DeclaringType.FullName;
@@ -463,6 +467,12 @@ namespace TS3MultiplayerObservation
             Type type = value.GetType();
             if (value is Lot || value is Terrain)
             { WireWriteWorldReference(writer, WireCaptureWorldReference((IGameObject)value, WireCurrentWorldKey())); return; }
+            CarOwnable driveCar = value as CarOwnable;
+            if (driveCar != null && sDriveCars.ContainsValue(driveCar))
+            {
+                writer.Token("game"); writer.Token(NetworkObjectId(driveCar).ToString(CultureInfo.InvariantCulture));
+                writer.Token(WireTypeId(type)); return;
+            }
             IGameObject inventoryObject = value as IGameObject;
             ulong inventoryOwner, inventoryToken;
             if (inventoryObject != null && TryGetNetworkInventoryIdentity(inventoryObject, out inventoryOwner, out inventoryToken))
@@ -739,6 +749,45 @@ namespace TS3MultiplayerObservation
             string typeId = reader.Token();
             if (typeId != expectedType) throw new InvalidOperationException("definition fingerprint/type mismatch");
             Type type = WireResolveType(typeId);
+            if (type == LiveBuy.Singleton.GetType()) return LiveBuy.RestoreDefinition(fingerprint);
+            if (type == ManualWalk.Singleton.GetType())
+            {
+                if (WireDefinitionFingerprint(ManualWalk.Singleton) != fingerprint)
+                    throw new InvalidOperationException("manual walk definition differs between clients");
+                return ManualWalk.Singleton;
+            }
+            // Our built-in command has a fixed singleton on every client.
+            // Reuse it rather than allocating an uninitialized custom definition.
+            if (type == ManualDrive.Singleton.GetType())
+            {
+                if (WireDefinitionFingerprint(ManualDrive.Singleton) != fingerprint)
+                    throw new InvalidOperationException("manual drive definition differs between clients");
+                return ManualDrive.Singleton;
+            }
+            if (type == RideAlong.Singleton.GetType())
+            {
+                if (WireDefinitionFingerprint(RideAlong.Singleton) != fingerprint)
+                    throw new InvalidOperationException("ride along definition differs between clients");
+                return RideAlong.Singleton;
+            }
+            if (type == LeaveRide.Singleton.GetType())
+            {
+                if (WireDefinitionFingerprint(LeaveRide.Singleton) != fingerprint)
+                    throw new InvalidOperationException("leave ride definition differs between clients");
+                return LeaveRide.Singleton;
+            }
+            if (type == ManualDriveCar.Singleton.GetType())
+            {
+                if (WireDefinitionFingerprint(ManualDriveCar.Singleton) != fingerprint)
+                    throw new InvalidOperationException("car drive definition differs between clients");
+                return ManualDriveCar.Singleton;
+            }
+            if (type == RideAlongCar.Singleton.GetType())
+            {
+                if (WireDefinitionFingerprint(RideAlongCar.Singleton) != fingerprint)
+                    throw new InvalidOperationException("car ride definition differs between clients");
+                return RideAlongCar.Singleton;
+            }
             string assembly = type.Assembly.GetName().Name;
             if ((assembly != "Sims3GameplaySystems" && assembly != "Sims3GameplayObjects" && assembly != "Sims3StoreObjects") ||
                 !type.IsClass || type.IsAbstract || !typeof(InteractionDefinition).IsAssignableFrom(type) ||
@@ -770,6 +819,8 @@ namespace TS3MultiplayerObservation
                 if ((parameters.Flags & InteractionFlags.Continuation) != 0 || item is SocialInteractionB)
                     throw new InvalidOperationException("generated counterpart/continuation inherits its parent command");
                 WireValidateDefinitionAliases(item);
+                LiveBuy purchase = item as LiveBuy;
+                if (purchase != null) purchase.CapturePlacement();
                 InteractionDefinition definition = ResolveWireDecisionDefinition(item);
                 WireWriter writer = new WireWriter(); writer.Token(WireInteractionVersion);
                 writer.Token(WireTypeId(definition.GetType())); writer.Token(WireDefinitionFingerprint(definition));
@@ -786,8 +837,28 @@ namespace TS3MultiplayerObservation
             catch (Exception ex) { reason = ex.GetType().Name + ": " + ex.Message; return false; }
         }
 
-        private static bool ApplyInteractionPayload(ulong simId, ulong sourceId, string payload)
+        // A ride command can be delivered after the server admits the drive,
+        // but before this replica has run the driver's interaction. Only this
+        // synthetic car target is allowed to wait; other missing targets keep
+        // the ordinary reconstruction failure path.
+        private static bool WireRideCarTargetUnavailable(string payload)
         {
+            WireReader reader = new WireReader(payload);
+            if (reader.Token() != WireInteractionVersion) return false;
+            reader.Token(); reader.Token();
+            if (reader.Token() != WireTypeId(typeof(RideAlongCar))) return false;
+            if (reader.Token() != "game") return false;
+            ulong id = UInt64.Parse(reader.Token());
+            if (id <= PlayerNetworkBase + DriveCarNetworkOffset ||
+                id > PlayerNetworkBase + DriveCarNetworkOffset + 8UL) return false;
+            CarOwnable car = FindNetworkObject(id) as CarOwnable;
+            return car == null || car.Driver == null || car.Driver.SimDescription == null ||
+                NetworkSimId(car.Driver.SimDescription) != id - DriveCarNetworkOffset;
+        }
+
+        private static bool ApplyInteractionPayload(ulong simId, ulong sourceId, string payload, out string rejection)
+        {
+            rejection = null;
             try
             {
                 string commandKey = simId.ToString(CultureInfo.InvariantCulture) + ":" + sourceId.ToString(CultureInfo.InvariantCulture);
@@ -838,14 +909,24 @@ namespace TS3MultiplayerObservation
                 InteractionInstance interaction = match.InteractionDefinition.CreateInstanceFromParameters(ref parameters);
                 if (interaction == null || WireTypeId(interaction.GetType()) != interactionType) throw new InvalidOperationException("factory returned a different interaction type");
                 WireValidateDefinitionAliases(interaction);
-                WireSetFields(interaction, WireGetFields(interaction.GetType(), true), instanceFields);
+                List<FieldInfo> restoredFields = WireGetFields(interaction.GetType(), true);
+                WireSetFields(interaction, restoredFields, instanceFields);
                 TerrainInteraction terrain = interaction as TerrainInteraction;
                 if (hasDestination)
                 {
                     if (terrain == null) throw new InvalidOperationException("terrain destination on non-terrain interaction");
-                    Terrain.GoHere go = terrain as Terrain.GoHere;
-                    if (go != null) go.SetDestination(destination, false); else terrain.SetTargetPosition(destination);
+                    // Restore only the coordinates. GoHere.SetDestination(Vector3, bool)
+                    // also replaces the destination type restored from the wire
+                    // (for example, OnSeaWater for an ocean SwimHere).
+                    terrain.SetTargetPosition(destination);
+                    if (!Object.Equals(terrain.GetTargetPosition(), destination))
+                        throw new InvalidOperationException("replay changed the terrain destination");
                 }
+                // Check the final reconstruction, after setters have run. A
+                // setter may silently overwrite a field restored from the wire.
+                for (int index = 0; index < restoredFields.Count; ++index)
+                    if (!Object.Equals(restoredFields[index].GetValue(interaction), instanceFields[index].Value))
+                        throw new InvalidOperationException("replay changed wire field " + instanceFields[index].Owner + "." + instanceFields[index].Name);
                 sRemoteInteractionIds[interaction.Id] = true;
                 AttachWireCallbacks(interaction, simId, sourceId);
                 if (RejectSessionPhoneInteraction(interaction, actor))
@@ -861,15 +942,41 @@ namespace TS3MultiplayerObservation
                     Log("rich command accepted-pending-travel sim=" + simId + " id=" + sourceId + " local=" + interaction.Id + " definition=" + definitionType);
                     return true;
                 }
+                // Passenger exit belongs to the ride interaction or LeaveRide.
+                // GetOut may yield, so replay setup must not call it here or
+                // eject an approved passenger when the next command arrives.
                 bool wasApplying = sApplyingRemote; bool added;
                 try { sApplyingRemote = true; added = actor.InteractionQueue.Add(interaction); }
                 finally { sApplyingRemote = wasApplying; }
-                if (!added) { sRemoteInteractionIds.Remove(interaction.Id); throw new InvalidOperationException("actor queue rejected interaction"); }
+                if (!added)
+                {
+                    sRemoteInteractionIds.Remove(interaction.Id);
+                    // EA's Add can reject an otherwise reconstructed action when
+                    // its Test fails or a must-run group occupies the queue.
+                    // Keep the failure fatal, but record enough live state to
+                    // distinguish those paths on the next reproduction.
+                    string postRejectTest;
+                    try { postRejectTest = interaction.Test().ToString(); }
+                    catch (Exception testError) { postRejectTest = testError.GetType().Name + ": " + testError.Message; }
+                    InteractionInstance running = actor.InteractionQueue.RunningInteraction;
+                    InteractionInstance transition = actor.InteractionQueue.TransitionInteraction;
+                    InteractionInstance head = null; int queueCount = 0;
+                    foreach (InteractionInstance queued in actor.InteractionQueue.InteractionList)
+                    { if (queueCount == 0) head = queued; ++queueCount; }
+                    throw new InvalidOperationException("actor queue rejected interaction type=" + interaction.GetType().FullName +
+                        " testAfterReject=" + postRejectTest + " group=" + interaction.GroupId +
+                        " queueCount=" + queueCount +
+                        " head=" + (head == null ? "none" : head.GetType().FullName + "/" + head.GroupId) +
+                        " running=" + (running == null ? "none" : running.GetType().FullName + "/" + running.GroupId) +
+                        " transition=" + (transition == null ? "none" : transition.GetType().FullName + "/" + transition.GroupId) +
+                        " posture=" + (actor.Posture == null ? "none" : actor.Posture.GetType().FullName) +
+                        " target=" + (target == null ? "none" : target.GetType().FullName));
+                }
                 sWireRemoteActions[commandKey] = interaction;
                 Log("rich command applied sim=" + simId + " id=" + sourceId + " local=" + interaction.Id + " definition=" + definitionType + " equivalentCandidates=" + equivalent + " reconstructed=" + rebuilt + " parameters=" + (selected == null ? 0 : selected.Count));
                 return true;
             }
-            catch (Exception ex) { Log("rich command rejected sim=" + simId + " id=" + sourceId + " reason=" + ex.GetType().Name + " " + ex.Message); return false; }
+            catch (Exception ex) { rejection = ex.GetType().Name + ": " + ex.Message; Log("rich command rejected sim=" + simId + " id=" + sourceId + " reason=" + rejection); return false; }
         }
 
         private static ulong WireHash(string text)
@@ -887,6 +994,13 @@ namespace TS3MultiplayerObservation
 
         private static void WireValidateFactoryFieldPolicy()
         {
+            bool swimDestinationType = false;
+            Type swimHere = typeof(Terrain.GoHere).Assembly.GetType("Sims3.Gameplay.Pools.SwimHere", true);
+            foreach (FieldInfo field in WireGetFields(swimHere, true))
+                if (field.DeclaringType == typeof(Terrain.GoHere) && field.Name == "mDestinationType" &&
+                    field.FieldType == typeof(Terrain.GoHere.DestinationType)) swimDestinationType = true;
+            if (!swimDestinationType) throw new InvalidOperationException("SwimHere destination type omitted");
+
             if (!WireFactoryStateType(typeof(Sim.SwitchOutfitHelper), 0) || !WireFactoryStateType(typeof(ObjectSound), 0) ||
                 !WireFactoryStateType(typeof(List<Sim.SwitchOutfitHelper>), 0) || !WireFactoryStateType(typeof(List<ObjectSound>), 0))
                 throw new InvalidOperationException("outfit/sound resources must belong to the local factory");

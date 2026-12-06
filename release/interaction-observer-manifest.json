@@ -4,8 +4,8 @@
   "target": "Sims3.Gameplay.Interactions.InteractionInstance:RunInteractionWithoutCleanup",
   "targetToken": "0x060000BE",
   "source": "probe/S3MMInteractionObserver.cs",
-  "sourceSha256": "3211277251ff158ec4510fd1771887ca98bfb2d2b817add8f88f89e4e232700e",
+  "sourceSha256": "cea47aba12dd8bf49caa0a3f8914027a493a00c032919fccd690c9dbfe0bcaf4",
   "file": "release/TS3MP.S3MMInteractionObserver.dll",
-  "bytes": 7168,
-  "sha256": "24b64bdd23960685ef81856a431f23fb1b308995d7ca92d8ad94ebf26c653546"
+  "bytes": 16384,
+  "sha256": "2162184157ee1e0258a4a0cbcc72fe0fc70277577d70283fcb693fa5c21da029"
 }

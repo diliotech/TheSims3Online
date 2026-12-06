@@ -1,5 +1,6 @@
 const {wireTokens, httpError} = require('./network-artifact-store');
 const BASE = 0x5453335000000000n;
+const liveBuyType = 'TS3MultiplayerObservation|TS3MultiplayerObservation.Bootstrap+LiveBuy';
 const integer = value => {
   if (!/^\d{1,20}$/.test(value || '') || BigInt(value) > 0xffffffffffffffffn) throw httpError(422, 'invalid-wire-id');
   return BigInt(value);
@@ -44,12 +45,26 @@ function deriveClaims(payload, owner) {
     if (fingerprint) {next(); fields(0);}
     else {
       if (next() !== 'TS3IW4') throw httpError(422, 'interaction-version-mismatch');
-      next(); parse(wireTokens(next()), true); next();
+      next(); parse(wireTokens(next()), true); const interaction = next();
       for (let i = 0; i < 8; ++i) value(0);
       if (tokens[offset] !== 'bool') throw httpError(422, 'wire-destination-flag');
       next(); const destination = next(); if (destination !== '0' && destination !== '1') throw httpError(422, 'wire-destination-flag');
       if (destination === '1') value(0);
-      fields(0);
+      if (interaction !== liveBuyType) fields(0);
+      else {
+        let lot = 0n;
+        const length = count();
+        for (let i = 0; i < length; ++i) {
+          const owner = next(), name = next();
+          if (owner !== liveBuyType || name !== 'mLot') {value(1); continue;}
+          if (lot || next() !== 'int' || next() !== 'mscorlib|System.UInt64')
+            throw httpError(422, 'live-buy-invalid-lot-field');
+          lot = integer(next());
+          if (!lot) throw httpError(422, 'live-buy-invalid-lot-id');
+        }
+        if (!lot) throw httpError(422, 'live-buy-missing-lot');
+        claims.add(`object:${0x54534c0000000000n | (lot & 0x000000ffffffffffn)}`);
+      }
     }
     if (offset !== tokens.length) throw httpError(422, 'trailing-wire-claims');
   }

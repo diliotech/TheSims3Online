@@ -52,7 +52,7 @@ async function run() {
     const session = `${player.playerId}-${player.connectionNonce}`;
     const ownSim = String(BigInt(sim) + BigInt(player.slot - 1));
     check(await request(`HELLO ${session} ${player.token}`), 'WELCOME');
-    return {async event(type, actor, target, logicalSim = ownSim) {
+    return {disconnect() {socket.destroy();}, async event(type, actor, target, logicalSim = ownSim) {
       const count = sequence++;
       check(await request(`EVENT ${session} ${count} ${type} ${logicalSim} ${actor} ${target}`), `ACK ${session} ${count}`);
     }, async drain() {
@@ -66,21 +66,26 @@ async function run() {
       throw Error('Unexpected unbounded relay queue.');
     }};
   }
-  async function checkpoint(player, peer, x) {
-    await upload(player, `player-${player.slot}-${player.incarnation}.package`, 'inert singleton family fixture');
-    await peer.event(0xffffffd0, player.slot, player.incarnation);
-    const generation = revision(player.incarnation, 1), id = revision(player.incarnation, 2);
+  async function checkpoint(player, peer, x, {fish = false, confirm = true, counter = 1, registered = false} = {}) {
+    const sim = String(0x5453335000000000n + BigInt(player.slot));
+    if (!registered) {
+      await upload(player, `player-${player.slot}-${player.incarnation}.package`, 'inert singleton family fixture');
+      await peer.event(0xffffffd0, player.slot, player.incarnation);
+    }
+    const generation = revision(player.incarnation, counter), id = revision(player.incarnation, counter + 1);
     const manifestKey = `inventory/${sim}-${generation}.wire`, packageKey = `inventory/${sim}-${generation}.package`;
-    const manifest = wire(['TS3INV1', sim, generation, 0, 100, '1:0000000000000000', 0]);
+    const items = fish ? [sim, 571, 0, 0, 1, 0, 'game|Fish', 0] : [];
+    const manifest = wire(['TS3INV1', sim, generation, 0, 100, '1:0000000000000000', fish ? 1 : 0, ...items]);
     await upload(player, manifestKey, manifest); await upload(player, packageKey, 'inert inventory fixture');
     await peer.event(0xffffffa3, generation, wireHash(manifest));
+    if (!confirm) return;
     const familyKey = `checkpoints/${sim}-${id}.package`;
     await upload(player, familyKey, 'inert singleton family fixture');
     const payload = wire(['TS3CHECK1', sim, player.incarnation, id, familyKey, generation, manifestKey, packageKey,
       10000, x, 0, x, 0, 0, 1, 1, 0, 999, 123]);
     await upload(player, `checkpoints/${sim}-${id}.wire`, payload);
     await peer.event(F.CHECKPOINT, id, wireHash(payload));
-    check(server.room.players[0].checkpoint.revision, id, 'checkpoint confirmed');
+    check(server.room.players[player.slot - 1].checkpoint.revision, id, 'checkpoint confirmed');
   }
   try {
     const first = (await join()).body, peer1 = await connect(first);
@@ -180,6 +185,51 @@ async function run() {
     check(server.coordinator.busy(sim), true, 'new action expects newcomer receipt too');
     await peerB.event(F.DRAIN, next, 2n << 32n | 1n, sim);
     check(server.coordinator.busy(sim), false, 'new group finalizes after both recipients drain');
+    // Exercise both cut points with one logical fish and real HTTP/relay traffic.
+    await checkpoint(fourth.body, peer4, 30, {registered: true});
+    await checkpoint(fourth.body, peer4, 30, {fish: true, confirm: false, counter: 3, registered: true});
+    async function dropAndResume(player, peer) {
+      peer.disconnect();
+      for (let i = 0; i < 100 && server.room.players[0].connected; i++)
+        await new Promise(resolve => setTimeout(resolve, 10));
+      const response = await join({resumeKey: player.resumeKey});
+      check(response.status, 201);
+      check(response.body.playerId, player.playerId);
+      check(server.room.players[1].ready, true, 'survivor remains ready');
+      return response.body;
+    }
+    const beforeConfirm = await dropAndResume(fourth.body, peer4);
+    check(beforeConfirm.checkpoint.inventory.generation, revision(4, 1), 'unconfirmed fish cannot replace empty checkpoint');
+    const peer5 = await connect(beforeConfirm);
+    await peer5.event(F.READY, 5, beforeConfirm.checkpoint.revision);
+    await checkpoint(beforeConfirm, peer5, 30, {fish: true});
+    const afterConfirm = await dropAndResume(beforeConfirm, peer5);
+    check(require('./check-fishing-checkpoint').inventoryCounts(storageDirectory).fish.length, 1);
+    const fishManifest = await fetch(url + '/rooms/test/artifacts/' + afterConfirm.checkpoint.inventory.manifestKey,
+      {headers: {Authorization: 'Bearer ' + afterConfirm.token}});
+    check(fishManifest.status, 200);
+    const tokens = require('./network-artifact-store').wireTokens(await fishManifest.text());
+    check(tokens.slice(6), ['1', sim, '571', '0', '0', '1', '0', 'game|Fish', '0'], 'confirmed identity restores exactly one fish');
+    await http('/rooms/test/leave', {method: 'POST', player: afterConfirm});
+    const survivor = newcomer.body, survivorSim = String(BigInt(sim) + 1n), survivorCommand = revision(1, 205);
+    const survivorClaims = [...deriveClaims(command, survivorSim)];
+    await upload(survivor, `actions/${survivorSim}-${survivorCommand}.wire`, command);
+    await upload(survivor, `actions/${survivorSim}-${survivorCommand}.claims`,
+      wire(['TS3CLAIM1', survivorSim, survivorCommand, checksum, survivorClaims.length, ...survivorClaims]));
+    await peerB.event(F.COMMAND, survivorCommand, checksum);
+    check(server.coordinator.busy(survivorSim), true, 'survivor starts a short action');
+    const returning = join({resumeKey: afterConfirm.resumeKey});
+    for (let i = 0; i < 100 && !server.coordinator.joinWaiting; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    check(server.coordinator.joinWaiting, true);
+    check((await join({resumeKey: afterConfirm.resumeKey})).status, 409, 'overlapping join cannot race the first');
+    await peerB.event(F.DRAIN, survivorCommand, 2n << 32n | 1n);
+    await checkpoint(survivor, peerB, 40, {registered: true});
+    check((await returning).status, 201, 'return after naturally drained action and checkpoint');
+    check(server.room.players[0].ready, false, 'returning client is still loading');
+    await checkpoint(survivor, peerB, 45, {registered: true, fish: true, counter: 3});
+    check(require('./check-fishing-checkpoint').inventoryCounts(storageDirectory, 2).fish.length, 1,
+      'established peer can confirm its own settled catch while the returning client loads');
+    check((await peerB.drain()).some(item => item.type === F.LIFECYCLE && item.actor === survivorCommand && item.target === '3'), false, 'completed action was not cancelled by join');
     console.log(`Recovery robustness: ${checks} checks passed; checkpoint generations, strict JOIN modes, first-join roster and finalized action replay.`);
   } finally {
     sockets.forEach(socket => socket.destroy()); await server.close();

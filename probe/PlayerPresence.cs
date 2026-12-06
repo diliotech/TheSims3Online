@@ -27,33 +27,26 @@ namespace TS3MultiplayerObservation
             if (IsPlayerDisconnected(slot)) return;
             if (slot == sPlayerSlot) { FailMultiplayerSession("PRESENCE_OWN_DISCONNECT", "O servidor removeu esta instancia da sessao multiplayer."); return; }
             sDisconnectedPlayerSlots[slot] = true;
+            ForgetBuyPresence(sim);
             sRecoveryExpectedPeers[slot] = false;
             sPendingPlayerImports.Remove(slot);
             try
             {
                 // End shared actions before destroying any actor they reference.
-                SimDescription local;
-                sPlayerSims.TryGetValue(sPlayerSlot, out local);
                 foreach (WireAction action in new List<WireAction>(sWireActions.Values))
                 {
                     if (action.Sim != sim && !action.Participants.Contains(sim)) continue;
-                    if (local != null && local.CreatedSim != null) NotifyWireLifecycle(action.Sim, action.Id, 3, local.CreatedSim);
-                    ReceiveWireLifecycle(action.Sim, action.Id, 3);
+                    if (action.ServerFinalized) continue;
+                    if (action.Terminal != 4) action.Terminal = 3;
+                    StopWireGroup(action, action.Terminal);
                 }
-                int pending = sWireIncoming.Count;
-                for (int index = 0; index < pending; ++index)
-                {
-                    PendingWireAction action = sWireIncoming.Dequeue();
-                    if (action.SimId != sim) { sWireIncoming.Enqueue(action); continue; }
-                    sWireIncomingKeys.Remove(action.SimId + ":" + action.SourceId);
-                    ReleaseNetworkInventoryReplay(action.SimId, action.SourceId);
-                }
+                DiscardStoppedWireReplays(sim);
                 SimDescription description;
                 Household household;
                 sPlayerSims.TryGetValue(slot, out description);
                 sPlayerHouseholds.TryGetValue(slot, out household);
                 if (household == null && description != null) household = description.Household;
-                string name = household == null ? "Jogador " + slot : household.Name;
+                string name = household == null ? "<no household>" : household.Name;
                 if (household != null && household.AllSimDescriptions != null)
                     foreach (SimDescription member in household.AllSimDescriptions)
                         if (member != description) throw new InvalidOperationException("departed player household contains another Sim");

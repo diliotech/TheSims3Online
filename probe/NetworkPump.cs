@@ -24,6 +24,14 @@ namespace TS3MultiplayerObservation
             ResetWireInteractions();
             ResetWireLifecycle();
             ResetServerDivergence();
+            ResetRoomLighting();
+            ResetBuyPlacements();
+#if NATIVE_BUILD_TRACE
+            ResetBuildWalls();
+#endif
+            StopManualDriving();
+            StopManualWalk();
+            ResetDriveCollisionWire();
             StartPlayerPresence();
             if (MultiplayerSessionFailed) return;
             StartSessionUiPolicy();
@@ -84,6 +92,9 @@ namespace TS3MultiplayerObservation
             StopPlayerAutonomy();
             StopPlayerPresentationPolicy();
             StopPlayerStateMonitor();
+            StopManualDriving();
+            StopManualWalk();
+            ResetDriveCollisionWire();
             ResetWireInteractions();
             ResetWireLifecycle();
         }
@@ -129,6 +140,10 @@ namespace TS3MultiplayerObservation
                 if (MultiplayerSessionFailed) return;
                 ProcessInbound();
                 if (MultiplayerSessionFailed) return;
+                PollManualDriveMenus();
+                PublishManualWalkStairs();
+                PollLocalManualWalkTrial();
+                PollDriveParkedPoses();
                 PollPlayerSessionState();
                 if (MultiplayerSessionFailed) return;
                 PollPlayerMapTags();
@@ -153,6 +168,13 @@ namespace TS3MultiplayerObservation
                 if (MultiplayerSessionFailed) return;
                 PollPlayerRecovery();
                 if (MultiplayerSessionFailed) return;
+                PollRoomLighting();
+                PollBuyPlacements();
+#if NATIVE_BUILD_TRACE
+                PollBuildWalls();
+#endif
+                FlushReplicatedLotVisibility();
+                PollBuyPresence();
                 if ((PlayerModeEnabled || sBaselinePreparationMode) &&
                     (DeadWorldSweepPending || sNetworkPumps % 15 == 0)) ApplyDeadWorldSweep();
                 if (++sNetworkPumps % 300 == 0 && PlayerModeEnabled) { ApplySessionPolicy(); LogSessionPolicy(); }

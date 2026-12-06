@@ -1,6 +1,7 @@
 #include "logger.h"
 #include <Windows.h>
 #include <fstream>
+#include <filesystem>
 #include <mutex>
 #include <sstream>
 #include <iomanip>
@@ -39,7 +40,12 @@ void Initialize() {
     std::string path(modulePath);
     const auto slash = path.find_last_of("\\/");
     path = (slash == std::string::npos ? std::string() : path.substr(0, slash + 1)) + "TS3ChatOverlay.log";
-    g_log.open(path.c_str(), std::ios::out | std::ios::trunc);
+    wchar_t sessionDirectory[32768]{};
+    const DWORD count = GetEnvironmentVariableW(L"TS3_MP_SESSION_DIR", sessionDirectory, 32768);
+    if (count && count < 32768) {
+        g_log.open(std::filesystem::path(sessionDirectory) / L"TS3ChatOverlay.log", std::ios::app);
+    }
+    if (!g_log.is_open()) g_log.open(path.c_str(), std::ios::app);
     Write("INFO", "Logger started.");
 }
 void Shutdown() {

@@ -1,0 +1,11 @@
+{
+  "skeleton": "carSedan",
+  "rigResource": "8EAF13DE-00000000-5EBF5C93ADFA462A",
+  "source": "DeltaBuild0-carSedan.grannyrig",
+  "joints": [
+    { "name": "front_R_wheelRotate", "bindOrientation": [0.9878, 0, 0, 0.1556] },
+    { "name": "front_L_wheelRotate", "bindOrientation": [0.9878, 0, 0, 0.1556] },
+    { "name": "rear_L_wheelRotate", "bindOrientation": [0.9878, 0, 0, 0.1556] },
+    { "name": "rear_R_wheelRotate", "bindOrientation": [0.9878, 0, 0, 0.1556] }
+  ]
+}

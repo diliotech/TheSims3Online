@@ -84,13 +84,16 @@ namespace TS3MultiplayerObservation
 {
     public partial class Bootstrap
     {
+        private static string FishingProgress(SimDescription sim) { return null; }
         private const ulong PlayerNetworkBase=0x5453335000000000;
         private static bool PlayerNetworkTransportEnabled=true,PlayerModeEnabled=true,MultiplayerSessionFailed,NetworkClockReadyForCommand=true;
-        private static bool PlayerBootstrapComplete {get{return BootstrapReady&&PlayerRecoveryApplied;}}
+        private static bool sPlayerSelected {get{return BootstrapReady;}}
+        private static bool sPlayerExported {get{return BootstrapReady;}}
+        private static bool PlayerBootstrapComplete {get{return BootstrapReady&&PlayerRecoveryApplied&&sPendingPlayerImports.Count==0;}}
         private static bool BootstrapReady=true;
         private static int sPlayerSlot=1;
         private static string sPlayerSessionDirectory="C:\\private-cache\\room",sPlayerLibrary="C:\\library",sPlayerSessionName="room";
-        private static bool sNetworkInventoryStarted=true,sNetworkInventoryHasFingerprint=true;
+        private static bool sNetworkInventoryStarted=true,sNetworkInventoryHasFingerprint=true,InventoryAvailable=true;
         private static ulong sNetworkInventoryPublishedGeneration=(1UL<<32)|3,sNetworkInventoryFingerprint=9;
         private static readonly Dictionary<int,SimDescription> sPlayerSims=new Dictionary<int,SimDescription>();
         private static readonly Dictionary<int,Household> sPlayerHouseholds=new Dictionary<int,Household>();
@@ -128,7 +131,7 @@ namespace TS3MultiplayerObservation
         private static bool PlayerStateOutfitExists(Sim actor,OutfitCategories category,int index){return category==OutfitCategories.Sleep&&index==0;}
         private static float PlayerStateDistanceSquared(Vector3 a,Vector3 b){return(a.x-b.x)*(a.x-b.x)+(a.y-b.y)*(a.y-b.y)+(a.z-b.z)*(a.z-b.z);}
         private static bool PlayerStateCanReconcile(Sim actor){++SafetyChecks;return actor.Safe;}
-        private static bool CanCommitNetworkInventory(Sim actor){++SafetyChecks;return actor.Safe||PlayerRecoveryPreparationSafe(actor);}
+        private static bool CanCommitNetworkInventory(Sim actor){++SafetyChecks;return InventoryAvailable&&(actor.Safe||PlayerRecoveryPreparationSafe(actor));}
         private static bool RestoreOwnNetworkInventory(Sim actor,ulong generation,string manifest,string package){++RestoreCalls;return true;}
         private static void OnPlayerIncarnationChanged(int slot,ulong old,ulong next){++Changes;}
         private static void ReceivePlayerDisconnect(ulong sim){++Disconnects;sPlayerSims.Remove((int)(sim-PlayerNetworkBase));sPlayerHouseholds.Remove((int)(sim-PlayerNetworkBase));sPlayerLots.Remove((int)(sim-PlayerNetworkBase));}
@@ -165,21 +168,22 @@ namespace TS3MultiplayerObservation
         }
         private static ulong FloatPair(float left,float right)
         {return (ulong)BitConverter.ToUInt32(BitConverter.GetBytes(left),0)|((ulong)BitConverter.ToUInt32(BitConverter.GetBytes(right),0)<<32);}
-        private static string Boot(bool restore,ulong incarnation,bool absentPeer=false)
+        private static string Boot(bool restore,ulong incarnation,bool absentPeer=false,ulong lot=1)
         {
             WireWriter writer=new WireWriter();
             string[] values={"TS3BOOT2",incarnation.ToString(),restore?"1":"0",restore?"4294967300":"0",restore?"checkpoints/old.package":"",restore?"inventory/old.wire":"",restore?"inventory/old.package":"",restore?"4294967299":"0",restore?"12345":"-1",FloatPair(15,0).ToString(),((ulong)BitConverter.ToUInt32(BitConverter.GetBytes(20f),0)).ToString(),FloatPair(0,1).ToString(),"0","1",(1UL<<16).ToString(),incarnation.ToString(),"1",absentPeer?"0":"1","0","",absentPeer?"":"checkpoints/peer.package"};
+            values[13]=lot.ToString(CultureInfo.InvariantCulture);
             foreach(string value in values)writer.Token(value);return writer.Text.ToString();
         }
         private static Sim Actor()
         {Household house=new Household{BioText="marker-1"};SimDescription description=new SimDescription{SimDescriptionId=800,Household=house};house.SimDescriptions.Add(description);Sim actor=new Sim{SimDescription=description};description.CreatedSim=actor;return actor;}
         private static void Reset()
         {
-            StopPlayerRecovery();Files.Clear();sPlayerSims.Clear();sPlayerHouseholds.Clear();sPlayerLots.Clear();sDisconnectedPlayerSlots.Clear();Sent.Clear();sWireActions.Clear();
+            StopPlayerRecovery();Files.Clear();sPlayerSims.Clear();sPlayerHouseholds.Clear();sPlayerLots.Clear();sDisconnectedPlayerSlots.Clear();sPendingPlayerImports.Clear();Sent.Clear();sWireActions.Clear();
             LotManager.AllLots.Clear();LotManager.AllLots.Add(new Lot{LotId=1});LotManager.AllLots.Add(new Lot{LotId=2});sPlayerLots[1]=LotManager.AllLots[0];sPlayerLots[2]=LotManager.AllLots[1];
             MultiplayerSessionFailed=false;PlayerNetworkTransportEnabled=true;PlayerModeEnabled=true;NetworkClockReadyForCommand=true;BootstrapReady=true;sPlayerSlot=1;Changes=Disconnects=Queues=RestoreCalls=Exports=SafetyChecks=0;Failure=null;
             DownloadContent.Imports=DownloadContent.Deletes=0;
-            DuringCopy=null;
+            DuringCopy=null;InventoryAvailable=true;
             CheckpointDirectories.Clear();CheckpointOperations.Clear();CheckpointDirectoryAvailable=true;CheckpointDirectoryAttempts=0;
         }
         private static void Require(bool value,string message){++Checks;if(!value)throw new Exception(message);}
@@ -204,6 +208,10 @@ namespace TS3MultiplayerObservation
             ReceivePlayerRejoined(PlayerNetworkBase+2,1,0);
             Require(PlayerIncarnation(2)==1&&!IsPlayerDisconnected(2)&&sPendingPlayerImports.ContainsKey(2)&&Queues==1,"first peer announcement activates a player who joined after bootstrap");
             ReceivePlayerRejoined(PlayerNetworkBase+2,1,0);Require(Queues==1&&Changes==1,"repeated first-join control never creates a duplicate import");
+            Reset();Files[sPlayerSessionDirectory+"\\client-bootstrap.wire"]=Boot(true,2,false,2);
+            bool refusedLot=false;
+            try {LoadPlayerRecoveryBootstrap();} catch(InvalidOperationException e){refusedLot=e.Message.Contains("saved lot");}
+            Require(refusedLot,"inconsistent saved lot rejected before Sim creation");
             Reset();Files[sPlayerSessionDirectory+"\\client-bootstrap.wire"]=Boot(true,2);LoadPlayerRecoveryBootstrap();
             Require(OwnPlayerIncarnation==2&&EpochRevision(5040)==8589939632UL,"resumed VM interaction IDs cannot collide with previous VM");
             Require(sPlayerRestoring&&!PlayerRecoveryApplied&&!EnsurePlayerRecoveryReady(),"restoration gates ready/manual actions");
@@ -264,6 +272,22 @@ namespace TS3MultiplayerObservation
             bool checkpointArtifact=false;
             foreach(string file in Files.Keys)if(file.StartsWith(RecoveryArtifactPath("checkpoints")+"\\"))checkpointArtifact=true;
             Require(!checkpointArtifact,"failed mkdir leaves neither package nor manifest checkpoint artifacts");
+            Reset();Files[sPlayerSessionDirectory+"\\client-bootstrap.wire"]=Boot(false,1);LoadPlayerRecoveryBootstrap();
+            actor=Actor();sPlayerSims[1]=actor.SimDescription;
+            PollPlayerRecovery();
+            ReceivePlayerCheckpoint(PlayerNetworkBase+1,sPlayerCheckpointPending,sPlayerCheckpointPendingChecksum);
+            Require(EnsurePlayerRecoveryReady(),"original player published READY");
+            ReceivePlayerRejoined(PlayerNetworkBase+2,2,99);
+            Require(!PlayerBootstrapComplete&&sPendingPlayerImports.ContainsKey(2),"peer loading blocks interaction bootstrap");
+            RequestPlayerRecoveryCheckpoint();PollPlayerRecovery();
+            Require(Exports==1,"peer-loading exception is unavailable before server READY echo");
+            ReceivePlayerRecovery(PlayerRecoveryReady,PlayerNetworkBase+1,OwnPlayerIncarnation,0);
+            actor.Safe=false;PollPlayerRecovery();Require(Exports==1,"busy owner cannot checkpoint while peer loads");
+            actor.Safe=true;NetworkClockReadyForCommand=false;PollPlayerRecovery();Require(Exports==1,"stale clock still blocks a survivor's checkpoint");
+            NetworkClockReadyForCommand=true;InventoryAvailable=false;PollPlayerRecovery();Require(Exports==1,"an in-use inventory is never exported while a peer loads");
+            InventoryAvailable=true;PollPlayerRecovery();
+            Require(Exports==2&&sPlayerCheckpointPending!=0,"idle established player can checkpoint while returning peer is still loading");
+            Require(!PlayerBootstrapComplete,"checkpoint did not admit commands or finish the loading peer's bootstrap");
             Console.WriteLine("Player recovery: "+Checks+" checks passed using production bootstrap/restore/checkpoint/control code; no game launched.");
         }
     }

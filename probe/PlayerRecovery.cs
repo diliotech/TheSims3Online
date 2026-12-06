@@ -18,6 +18,7 @@ namespace TS3MultiplayerObservation
         private sealed class PlayerRecoverySnapshot
         {
             public ulong Revision, InventoryGeneration;
+            public Lot SpawnLot;
             public string FamilyKey, InventoryManifestKey, InventoryPackageKey;
             public int Funds;
             public Vector3 Position, Forward;
@@ -29,13 +30,21 @@ namespace TS3MultiplayerObservation
         private static readonly Dictionary<int, string> sRecoveryPeerFamilies = new Dictionary<int, string>();
         private static readonly Dictionary<int, ulong> sImportedPlayerContentIds = new Dictionary<int, ulong>();
         private static string sRecoverySession;
-        private static bool sRecoveryBootstrapLoaded, sPlayerRestoring, sPlayerRecoveryApplied, sRecoveryReadySent;
+        private static bool sRecoveryBootstrapLoaded, sPlayerRestoring, sPlayerRecoveryApplied, sRecoveryReadySent, sRecoveryReadyAcknowledged;
         private static PlayerRecoverySnapshot sOwnRecovery;
         private static ulong sPlayerCheckpointCounter, sPlayerCheckpointPending, sPlayerCheckpointCommitted;
         private static ulong sPlayerCheckpointPendingChecksum;
         private static DateTime sPlayerCheckpointAt;
         private static ulong sPlayerCheckpointFingerprint;
         private static bool sPlayerCheckpointPublishing;
+        private static int sRecoveryProgress;
+
+        private static void ReportRecoveryProgress(int stage)
+        {
+            if (stage <= sRecoveryProgress) return;
+            sRecoveryProgress = stage;
+            Log("launcher stage=" + stage);
+        }
 
         private static ulong PlayerIncarnation(int slot)
         { ulong value; return sPlayerIncarnations.TryGetValue(slot, out value) ? value : 1; }
@@ -52,8 +61,9 @@ namespace TS3MultiplayerObservation
         private static bool PlayerRecoveryApplied { get { return !PlayerNetworkTransportEnabled || !sPlayerRestoring || sPlayerRecoveryApplied; } }
         private static void StopPlayerRecovery()
         {
+            sRecoveryProgress = 0;
             sPlayerIncarnations.Clear(); sRecoveryExpectedPeers.Clear(); sRecoveryPeerFamilies.Clear(); sImportedPlayerContentIds.Clear();
-            sRecoverySession = null; sRecoveryBootstrapLoaded = sPlayerRestoring = sPlayerRecoveryApplied = sRecoveryReadySent = sPlayerCheckpointPublishing = false;
+            sRecoverySession = null; sRecoveryBootstrapLoaded = sPlayerRestoring = sPlayerRecoveryApplied = sRecoveryReadySent = sRecoveryReadyAcknowledged = sPlayerCheckpointPublishing = false;
             sOwnRecovery = null; sPlayerCheckpointCounter = sPlayerCheckpointPending = sPlayerCheckpointCommitted = sPlayerCheckpointPendingChecksum = 0;
             sPlayerCheckpointAt = DateTime.MinValue; sPlayerCheckpointFingerprint = 0;
         }
@@ -110,7 +120,7 @@ namespace TS3MultiplayerObservation
             }
             reader.End();
             sRecoveryExpectedPeers[sPlayerSlot] = true;
-            sPlayerRecoveryApplied = !sPlayerRestoring; sRecoveryReadySent = false;
+            sPlayerRecoveryApplied = !sPlayerRestoring; sRecoveryReadySent = sRecoveryReadyAcknowledged = false;
             sPlayerCheckpointCounter = sPlayerCheckpointPending = sPlayerCheckpointCommitted = 0;
             sPlayerCheckpointAt = DateTime.MinValue; sPlayerCheckpointFingerprint = 0;
             if (sPlayerRestoring)
@@ -123,8 +133,11 @@ namespace TS3MultiplayerObservation
                 snapshot.Position = new Vector3(*(float*)&x, *(float*)&y, *(float*)&z);
                 snapshot.Forward = new Vector3(*(float*)&fx, *(float*)&fy, *(float*)&fz);
                 uint outfit = (uint)outfitSecond, category = outfit >> 16;
-                if (category > 19 || !PlayerStateVectorsValid(snapshot.Position, snapshot.Forward) || LotManager.GetLotAtPoint(snapshot.Position) == null)
+                if (category > 19 || !PlayerStateVectorsValid(snapshot.Position, snapshot.Forward))
                     throw new InvalidOperationException("invalid recovered transform/outfit");
+                snapshot.SpawnLot = LotManager.GetLotAtPoint(snapshot.Position);
+                if (snapshot.SpawnLot == null || (outfitFirst != 0 && snapshot.SpawnLot.LotId != outfitFirst))
+                    throw new InvalidOperationException("recovered position does not match the saved lot");
                 snapshot.Outfit = (OutfitCategories)(1U << (int)category); snapshot.OutfitIndex = (int)(outfit & 0xffff);
                 sOwnRecovery = snapshot;
                 // The restored checkpoint was already committed by the server.
@@ -198,9 +211,10 @@ namespace TS3MultiplayerObservation
             actor.SetPosition(sOwnRecovery.Position); actor.SetForward(sOwnRecovery.Forward);
             if (PlayerStateDistanceSquared(actor.Position, sOwnRecovery.Position) > 0.0625f)
                 throw new InvalidOperationException("recovered position was rejected by the engine");
-            if (actor.LotCurrent != LotManager.GetLotAtPoint(sOwnRecovery.Position)) return false;
+            if (actor.LotCurrent != sOwnRecovery.SpawnLot) return false;
             sPlayerRecoveryApplied = true;
-            Log("player recovery applied sim=" + NetworkSimId(actor.SimDescription) + " incarnation=" + OwnPlayerIncarnation + " checkpoint=" + sOwnRecovery.Revision);
+            Log("player recovery applied sim=" + NetworkSimId(actor.SimDescription) + " incarnation=" + OwnPlayerIncarnation + " checkpoint=" + sOwnRecovery.Revision +
+                " lot=" + actor.LotCurrent.LotId + " position=" + actor.Position + " forward=" + actor.ForwardVector);
             return true;
         }
 
@@ -254,6 +268,9 @@ namespace TS3MultiplayerObservation
         {
             if (type == 0xffffffc3) ReceivePlayerRejoined(sim, actor, target);
             else if (type == PlayerCheckpointAnnouncement) ReceivePlayerCheckpoint(sim, actor, target);
+            else if (type == PlayerRecoveryReady && sim == PlayerNetworkBase + (ulong)sPlayerSlot &&
+                actor == OwnPlayerIncarnation && sRecoveryReadySent)
+            { sRecoveryReadyAcknowledged = true; ReportRecoveryProgress(5); }
         }
 
         private static bool EnsurePlayerRecoveryReady()
@@ -269,7 +286,15 @@ namespace TS3MultiplayerObservation
         private static void PollPlayerRecovery()
         {
             if (!PlayerNetworkTransportEnabled || !sRecoveryBootstrapLoaded || !PlayerModeEnabled || MultiplayerSessionFailed) return;
-            if (!PlayerBootstrapComplete || !NetworkClockReadyForCommand) return;
+            ReportRecoveryProgress(1);
+            // The command barrier still requires both Sims. An established
+            // survivor can checkpoint its own settled household while the new
+            // peer is loading. All local and server claim checks still apply.
+            if (!PlayerBootstrapComplete && !(sRecoveryReadyAcknowledged && sPlayerSelected && sPlayerExported && PlayerRecoveryApplied)) return;
+            ReportRecoveryProgress(2);
+            if (!NetworkClockReadyForCommand) return;
+            ReportRecoveryProgress(3);
+            if (sPlayerCheckpointCommitted != 0) ReportRecoveryProgress(4);
             EnsurePlayerRecoveryReady();
             // Keep readiness immediate, but inspect queues/inventory only when
             // a checkpoint can actually be attempted on this pump.
@@ -289,9 +314,11 @@ namespace TS3MultiplayerObservation
             {
             if (!NativeCreateDirectory(RecoveryArtifactPath("checkpoints")))
                 throw new InvalidOperationException("native checkpoint directory creation failed");
+            string fishing = FishingProgress(own);
             ExportPlayerHouseholdPackage(own.Household, RecoveryArtifactPath(familyKey));
-            if ((!PlayerStateCanReconcile(own.CreatedSim) && !PlayerRecoveryPreparationSafe(own.CreatedSim)) || LogicalNetworkInventoryDigest(own.CreatedSim) != digest ||
-                FingerprintNetworkInventory(own.CreatedSim.Inventory) != sNetworkInventoryFingerprint) return;
+            if ((!PlayerStateCanReconcile(own.CreatedSim) && !PlayerRecoveryPreparationSafe(own.CreatedSim)) ||
+                !CanCommitNetworkInventory(own.CreatedSim) || !NetworkClockReadyForCommand || LogicalNetworkInventoryDigest(own.CreatedSim) != digest ||
+                FingerprintNetworkInventory(own.CreatedSim.Inventory) != sNetworkInventoryFingerprint || FishingProgress(own) != fishing) return;
             Sim actor = own.CreatedSim;
             WireWriter writer = new WireWriter(); writer.Token("TS3CHECK1");
             writer.Token(sim.ToString(CultureInfo.InvariantCulture)); writer.Token(OwnPlayerIncarnation.ToString(CultureInfo.InvariantCulture)); writer.Token(revision.ToString(CultureInfo.InvariantCulture));
@@ -301,6 +328,7 @@ namespace TS3MultiplayerObservation
             foreach (float value in new float[] { actor.Position.x, actor.Position.y, actor.Position.z, actor.ForwardVector.x, actor.ForwardVector.y, actor.ForwardVector.z }) writer.Token(value.ToString("R", CultureInfo.InvariantCulture));
             writer.Token(((uint)actor.CurrentOutfitCategory).ToString(CultureInfo.InvariantCulture)); writer.Token(actor.CurrentOutfitIndex.ToString(CultureInfo.InvariantCulture)); writer.Token(digest.ToString(CultureInfo.InvariantCulture));
             writer.Token(actor.LotCurrent == null ? "0" : actor.LotCurrent.LotId.ToString(CultureInfo.InvariantCulture));
+            if (fishing != null) writer.Token(fishing);
             string payload = writer.Text.ToString();
             WriteInteractionPayloadFile(RecoveryArtifactPath("checkpoints/" + sim + "-" + revision + ".wire"), payload);
             // FIFO puts the normal canonical transform before this checkpoint.

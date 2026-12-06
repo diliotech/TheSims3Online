@@ -28,7 +28,7 @@ class CreateLoadingTextPackage {
     }
 
     static int Main(string[] args) {
-        if (args.Length != 4 || File.Exists(args[3])) {
+        if (args.Length < 4 || File.Exists(args[3])) {
             Console.Error.WriteLine("Usage: create-loading-text-package.exe S3PE_DIR GAME_ROOT PHRASES.txt NEW.package");
             return 2;
         }
@@ -87,13 +87,23 @@ class CreateLoadingTextPackage {
         }
         if (found.Count != 10) throw new Exception("Only " + found.Count + " of ten loading caption keys were found in the installed game.");
         IPackage package = Package.NewPackage(0);
+        var tables = new List<Stream>();
         using (MemoryStream stream = new MemoryStream(updated)) {
             try {
                 package.AddResource(new LoadingTextKey {ResourceType = StblType, ResourceGroup = 0, Instance = CustomEnglishInstance}, stream, false);
+                for (int i = 4; i < args.Length; i++) {
+                    ulong instance = Convert.ToUInt64(Path.GetFileNameWithoutExtension(args[i]), 16);
+                    var table = new MemoryStream(File.ReadAllBytes(args[i]));
+                    tables.Add(table);
+                    package.AddResource(new LoadingTextKey {ResourceType = StblType, ResourceGroup = 0, Instance = instance}, table, false);
+                }
                 package.SaveAs(Path.GetFullPath(args[3]));
-            } finally {Package.ClosePackage(0, package);}
+            } finally {
+                Package.ClosePackage(0, package);
+                foreach (Stream table in tables) table.Dispose();
+            }
         }
-        Console.WriteLine("Created sparse English loading-caption package without original game strings.");
+        Console.WriteLine("Created {0} sparse loading-caption tables.", args.Length - 3);
         return 0;
     }
 }

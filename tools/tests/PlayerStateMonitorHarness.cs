@@ -39,6 +39,9 @@ namespace Sims3.Gameplay.CAS
 {
     public sealed class SimDescription
     {
+#if SERVER_DIVERGENCE_TEST
+        public Sims3.Gameplay.Skills.SkillManager SkillManager = new Sims3.Gameplay.Skills.SkillManager();
+#endif
         public Sim CreatedSim;
         public ulong Id;
         public bool MissingOutfits;
@@ -90,7 +93,9 @@ namespace TS3MultiplayerObservation
         private const ulong PlayerNetworkBase=0x5453335000000000;
         private static bool PlayerModeEnabled=true,MultiplayerSessionFailed;
         private static bool PlayerNetworkTransportEnabled,sRecoveryReadySent;
+        private static bool sPlayerRegistrationPublished=true;
 #if !SERVER_DIVERGENCE_TEST
+        private static bool PlayerRecoveryApplied=true;
         private static bool sApplyingServerRepair;
         private static bool ServerRepairPending(ulong sim) { return false; }
 #endif
@@ -112,7 +117,10 @@ namespace TS3MultiplayerObservation
         private static bool WirePositionLocked(ulong id) { return Locks.Contains(id); }
         private static bool CanPublishCount(uint count) { return count<=AvailableSlots; }
         private static bool PublishSharedLocked(uint type,ulong sim,ulong first,ulong second)
-        { Frames.Add(new Frame { Type=type,Sim=sim,First=first,Second=second }); return true; }
+        {
+            if (PlayerModeEnabled && !sPlayerRegistrationPublished) return false;
+            Frames.Add(new Frame { Type=type,Sim=sim,First=first,Second=second }); return true;
+        }
         private static void Require(bool value,string message) { if(!value) throw new Exception(message); }
         private static Sim Fresh(int slot)
         {
@@ -123,6 +131,7 @@ namespace TS3MultiplayerObservation
         {
             StopPlayerStateMonitor(); sPlayerSims.Clear(); Locks.Clear(); Frames.Clear(); Logs.Clear(); Failure=null;
             PlayerModeEnabled=true; MultiplayerSessionFailed=false; AvailableSlots=256; sPlayerSlot=1;
+            sPlayerRegistrationPublished=PlayerRecoveryApplied=true;
             if(owner!=null) sPlayerSims.Add(1,owner.SimDescription);
             if(replica!=null) sPlayerSims.Add(2,replica.SimDescription);
             StartPlayerStateMonitor();
@@ -150,6 +159,18 @@ namespace TS3MultiplayerObservation
         public static void RunTests()
         {
             Sim owner=Fresh(1),replica=Fresh(2); Reset(owner,replica);
+            PlayerNetworkTransportEnabled=true; sPlayerRegistrationPublished=false; PlayerRecoveryApplied=false;
+            Passes(42);
+            Require(Frames.Count==0 && !MultiplayerSessionFailed && sPlayerStateSequence==0,
+                "recovering Sim may be instantiated and idle before its D0 registration can enter the transport");
+            sPlayerRegistrationPublished=true; Passes(2);
+            Require(Frames.Count==0 && !MultiplayerSessionFailed, "unapplied recovery cannot overwrite the saved pose");
+            PlayerRecoveryApplied=true; sPlayerRegistrationPublished=false; Passes(2);
+            Require(Frames.Count==0 && !MultiplayerSessionFailed, "completed recovery still needs registration");
+            sPlayerRegistrationPublished=true; Passes(1);
+            Require(Frames.Count==3 && sPlayerStateSequence==1 && !MultiplayerSessionFailed,
+                "first eligible pump publishes all three frames with sequence one");
+            PlayerNetworkTransportEnabled=false; Reset(owner,replica);
             Passes(1); Require(Frames.Count==0,"owner idle must stabilize before publishing"); Passes(1);
             Require(Frames.Count==3 && Frames[0].Type==PlayerStatePosition && Frames[1].Type==PlayerStateForward && Frames[2].Type==PlayerStateOutfit,"snapshot must publish three atomic frames");
             Require((Frames[0].Second>>32)==1 && (Frames[1].Second>>32)==1 && (Frames[2].Second>>32)==1,"three frames must share one sequence");
@@ -233,7 +254,7 @@ namespace TS3MultiplayerObservation
             Require(Frames.Count==0,"late multiplayer config must not publish observer-mode state");
             PlayerModeEnabled=true; Passes(2); Require(Frames.Count==3 && sPlayerStateMonitorStarted,"armed monitor must start after late multiplayer configuration");
             StopPlayerStateMonitor(); Passes(3); Require(Frames.Count==3,"stopped world must not auto-start monitor");
-            Console.WriteLine("PlayerStateMonitorHarness: 29 scenarios passed (production monitor); no game/UI actions invoked");
+            Console.WriteLine("PlayerStateMonitorHarness: production monitor scenarios passed, including early return before owner registration and recovery.");
         }
     }
     public static class Program { public static void Main() { Bootstrap.RunTests(); } }

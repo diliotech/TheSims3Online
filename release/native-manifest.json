@@ -2,15 +2,21 @@
   "files": [
     {
       "file": "release/TS3RingBridge.asi",
-      "bytes": 249856,
-      "sha256": "eed85aa0760e0d4490674637491b94e2116effe36fc25fda7e95ec552e8750d5",
+      "bytes": 254976,
+      "sha256": "c9500ce88995e74e52651107c5fc372f4c30a21c96e3f47d97f4a8ff3ea18d44",
       "source": "artifacts/native/TS3RingBridge.asi"
     },
     {
       "file": "release/TS3ChatOverlay.asi",
-      "bytes": 1288192,
-      "sha256": "6c71cf1d6560a53539db8e1c44af55ef809c1b1d51b5724aa62fa16f059a8e61",
+      "bytes": 514560,
+      "sha256": "95c58893b3ef2295c9233c845062be9656a9cd081820536b1673967aec92fdcd",
       "source": "artifacts/native/TS3ChatOverlay-real.asi"
+    },
+    {
+      "file": "release/TS3ChatOverlay-strings.txt",
+      "bytes": 8691,
+      "sha256": "10756c6bd6b0ce9b42dbd4a3e2296866ac1c0532eaf61b3d06e2e8eea80758de",
+      "source": "native/chat_overlay/chat-strings.txt"
     },
     {
       "file": "release/TS3WindowLayout.exe",

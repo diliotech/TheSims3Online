@@ -1,4 +1,5 @@
 #include "d3d9_hook.h"
+#include "drive_visual_pose.h"
 #include "logger.h"
 #include <Windows.h>
 #include <thread>
@@ -7,6 +8,7 @@ namespace {
 DWORD WINAPI StartPlugin(LPVOID) {
     Logger::Initialize();
     Logger::Info("TS3ChatOverlay carregado pelo ASI Loader.");
+    DriveVisualPose::Initialize();
     if (!D3D9Hook::Install()) {
         Logger::Error("The plugin could not install the overlay.");
     }

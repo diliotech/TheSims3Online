@@ -81,6 +81,7 @@ namespace Sims3.Gameplay { public static class Queries { public static PhoneCell
 
 namespace TS3MultiplayerObservation {
  public partial class Bootstrap {
+  private static string ModText(string key, params object[] arguments) { return key; }
   private static bool PlayerModeEnabled=true,MultiplayerSessionFailed;
   private static string Fatal;
   private static readonly Dictionary<int,Sims3.Gameplay.CAS.SimDescription> sPlayerSims=new Dictionary<int,Sims3.Gameplay.CAS.SimDescription>();

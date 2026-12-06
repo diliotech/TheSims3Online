@@ -1,5 +1,6 @@
 const { spawnSync } = require('node:child_process');
 const path = require('node:path');
+const {buildModTables} = require('./mod-stbl');
 
 const root = path.resolve(__dirname, '..');
 const s3pe = 'C:/Program Files/s3pe';
@@ -16,5 +17,7 @@ const run = spawnSync(builder, [
   path.join(root, 'probe', 'TS3MultiplayerObservation.Bootstrap.xml'),
   output,
   'TS3MultiplayerObservation.Bootstrap',
+  '--stbl', ...buildModTables(path.join(root, 'artifacts/mod-stbl-autoload')),
 ], {stdio: 'inherit'});
 if (run.status !== 0) process.exit(run.status || 1);
+require('./embed-nointro').embedNoIntro(output);

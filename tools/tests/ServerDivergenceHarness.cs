@@ -6,6 +6,22 @@ using Sims3.Gameplay.Actors;
 using Sims3.Gameplay.CAS;
 using Sims3.Gameplay.Core;
 using Sims3.SimIFace;
+using Sims3.Gameplay.Skills;
+
+namespace Sims3.Gameplay.Skills
+{
+    public enum SkillNames { Fishing = 8 }
+    public sealed class Fishing
+    {
+        public int SkillLevel, mNumberFishCaught;
+        public float SkillPoints;
+    }
+    public sealed class SkillManager
+    {
+        public Fishing Fishing;
+        public T GetSkill<T>(SkillNames name) where T : class { return Fishing as T; }
+    }
+}
 
 namespace TS3MultiplayerObservation
 {
@@ -78,6 +94,16 @@ namespace TS3MultiplayerObservation
             return text;
         }
         private static unsafe uint Bit(float value) { return *(uint*)&value; }
+        private static void SendFishingRepair(Sim actor, ulong revision, ulong generation, uint state, string expected, string desired)
+        {
+            ulong sim = NetworkSimId(actor.SimDescription);
+            WireWriter writer = new WireWriter();
+            foreach (string token in new string[] { "TS3FISHXP1", sim.ToString(), revision.ToString(), generation.ToString(),
+                state.ToString(), expected, desired }) writer.Token(token);
+            string payload = writer.Text.ToString();
+            Payloads[sPlayerSessionDirectory+"\\control\\repair-"+sim+"-"+revision+".wire"] = payload;
+            ReceiveServerRepair(sim, revision, WireHash(payload));
+        }
         private static void PollRepair(int count) { for(int index=0;index<count;++index) {++sPlayerStatePumps;PollServerDivergence();} }
 
         public static void RunServerDivergenceTests()
@@ -159,6 +185,28 @@ namespace TS3MultiplayerObservation
                 (UInt64.Parse(reportFields[2])>>32)==OwnPlayerIncarnation&&reportFields[3]==reportFields[1]&&
                 reportFields[4]==generation.ToString()&&reportFields[12]=="10"&&reportFields[13]=="1",
                 "report binds reporter epoch, observed owner, applied generation, exact logical digest and idle state");
+            ResetDivergence(out owner,out replica); sim=NetworkSimId(replica.SimDescription); Snapshot(sim,5);
+            Fishing fish = new Fishing { SkillPoints=1466.26685f, SkillLevel=0, mNumberFishCaught=1 };
+            replica.SimDescription.SkillManager.Fishing = fish;
+            string expected = FishingProgress(replica.SimDescription), desired = "0:"+Bit(1474.40088f);
+            replica.IsRouting = true;
+            SendFishingRepair(replica,20,generation,5,expected,desired);
+            replica.IsRouting = false;
+            SendFishingRepair(replica,21,generation,4,expected,desired);
+            SendFishingRepair(replica,22,generation+1,5,expected,desired);
+            SendFishingRepair(replica,23,generation,5,expected,"1:"+Bit(1474.40088f));
+            Check(FishingProgress(replica.SimDescription)==expected,"busy, stale, different inventory or cross-level fishing repair cannot mutate XP");
+            SendFishingRepair(replica,24,generation,5,expected,desired);
+            Check(fish.SkillPoints==1474.40088f && FishingCatchCount(fish)=="1" && InventoryRequests==0,"real sample converges without replaying catch or importing inventory");
+            SendFishingRepair(replica,24,generation,5,expected,desired);
+            Check(fish.SkillPoints==1474.40088f && fish.SkillLevel==0 && fish.mNumberFishCaught==1 && InventoryRequests==0,"duplicate fishing repair preserves journal, level, points and inventory");
+            fish.SkillPoints=1490; SendFishingRepair(replica,25,generation,5,expected,desired);
+            Check(fish.SkillPoints==1490,"delayed fishing repair cannot roll back new progress");
+            owner.SimDescription.SkillManager.Fishing = new Fishing {SkillPoints=1466.26685f}; Snapshot(NetworkSimId(owner.SimDescription),5);
+            SendFishingRepair(owner,26,generation,5,expected,desired);
+            Check(owner.SimDescription.SkillManager.Fishing.SkillPoints==1466.26685f,"an owner never overwrites its own skill from a repair");
+            replica.SimDescription.SkillManager.Fishing=null; SendFishingRepair(replica,27,generation,5,expected,desired);
+            Check(replica.SimDescription.SkillManager.Fishing==null && !MultiplayerSessionFailed,"missing fishing skill is never created by a repair");
             Console.WriteLine("Server divergence: "+Checks+" checks passed against production repair/state monitor; no game/native calls.");
         }
     }

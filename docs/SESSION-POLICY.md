@@ -38,9 +38,9 @@ The `ensureSessionPolicy(documentsRoots)` preflight from `tools/session-policy.j
 
 The policy respects a lock belonging to loading, CAS or engine dialog. Does not use the GameStates context to force execution of a state that should be temporarily blocked. `SimWhileMinimized=1` and the corresponding native argument handle pausing by minimization.
 
-`probe/SessionRestrictions.cs` disables the build/buy buttons with `HudController.EnableBuildMode/EnableBuyMode`, turns off the batch editing flags, `sAlwaysAllowBuildBuy`, testing cheats and MovieMaker cheats. A residual entry into Build/Buy schedules a return to Live. The flags of the changed lots are saved for restoration when the world closes.
+`probe/SessionRestrictions.cs` enables Buy for the selected Sim on a lot when the simulation is running and the required S3MM hooks are installed. The Buy button and F2 use the same guarded entry path. The diagnostic package also enables the Build button and F3 when its Build hooks are ready. An editor claim applies to the selected lot, and unauthorized transitions return to Live. The mod restores the lot flags when the world closes. [Live Buy and Build](LIVE-BUILD-BUY.md)
 
-The public cheat console and Build/Buy input shortcuts also need to be consumed by the native layer before reaching the engine; the internal commands used by the mod remain registered. Don't just turn off `testingCheatsEnabled` to prevent normal commands like money/clock in the console.
+The native input filter blocks the public cheat console and gates F3 on diagnostic mode. Internal commands used by the mod remain registered. The session also disables `sAlwaysAllowBuildBuy`, testing cheats and MovieMaker cheats.
 
 `SimClock.CurrentTicks` sums simulator ticks, start and advance ticks. The public setters `StartTime` and `TicksAdvanced` also change the native clock; they do not realign, by themselves, all alarms and interaction states. Therefore, correcting the displayed time does not prove synchronization of the simulation. These setters are not used by this policy.
 

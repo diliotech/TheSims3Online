@@ -3,10 +3,19 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {findGame} = require('./setup-multiplayer');
 const {assertSupportedGameVersion, readGameVersion} = require('./game-version-policy');
+const {readGameLocales} = require('./game-locales');
 
 const root = path.resolve(__dirname, '..');
 const configFile = path.join(root, 'multiplayer.config.json');
 const compatibilityFile = path.join(root, 'artifacts/server-compatibility.json');
+
+function preparedBuildMatches() {
+  try {
+    const installed = JSON.parse(fs.readFileSync(compatibilityFile, 'utf8'));
+    const mod = JSON.parse(fs.readFileSync(path.join(root, 'release/manifest.json'), 'utf8'));
+    return installed.mod === mod.sha256 && mod.includesNoIntro === true;
+  } catch { return false; }
+}
 
 function check(gamePath = null) {
   let existing;
@@ -15,15 +24,16 @@ function check(gamePath = null) {
   let game;
   try {game = findGame(gamePath ? {game: gamePath} : {}, existing);}
   catch (error) {return {status: 'missing', message: error.message};}
+  const locales = readGameLocales(game);
   try {
     const actual = assertSupportedGameVersion(game);
     const setupNeeded = !existing || !existing.gameExecutable ||
-      path.resolve(existing.gameExecutable) !== game || !fs.existsSync(compatibilityFile);
-    return {status: 'ready', game, version: actual.version, setupNeeded};
+      path.resolve(existing.gameExecutable) !== game || !preparedBuildMatches();
+    return {status: 'ready', game, version: actual.version, setupNeeded, locales};
   } catch (error) {
     let version = '';
     try {version = readGameVersion(game).version;} catch { /* Keep the original diagnostic. */ }
-    return {status: 'unsupported', game, version, message: error.message};
+    return {status: 'unsupported', game, version, locales, message: error.message};
   }
 }
 

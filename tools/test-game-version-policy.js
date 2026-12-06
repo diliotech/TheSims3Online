@@ -24,7 +24,7 @@ try {
   fs.writeFileSync(sku, '\uFEFFGameVersion = 1.67.2.024037\nCode:0.Steam-0.0.32\n');
   expect(assertSupportedGameVersion(executable), steam);
   write('1.66.2.024037');
-  refused(() => assertSupportedGameVersion(executable), /exige Steam 1.67.2.024037/);
+  refused(() => assertSupportedGameVersion(executable), /build validada usa TS3W.exe 1.67.2.024037/);
   write('1.67.2.024037', '0.Steam-0.0.31');
   refused(() => assertSupportedGameVersion(executable), /nao suportada/);
   write('1.67.2.024017', '0.RL-2.0.183');
@@ -36,6 +36,12 @@ try {
   refused(() => assertSupportedGameVersion(executable), /nao suportada/);
   write('1.67.2.024037', 'unknown-channel');
   refused(() => assertSupportedGameVersion(executable), /nao suportada/);
+  if (process.argv[2]) {
+    fs.copyFileSync(process.argv[2], executable, fs.constants.COPYFILE_EXCL);
+    expect(assertSupportedGameVersion(executable).version, steam.version);
+    fs.appendFileSync(executable, 'modified fixture');
+    refused(() => assertSupportedGameVersion(executable), /nao suportada/);
+  }
   for (const contents of [
     'GameVersion = 1.67.2.024037\n', 'Code:0.Steam-0.0.32\n',
     'GameVersion = newest\nCode:0.Steam-0.0.32\n',

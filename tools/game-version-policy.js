@@ -1,5 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
+const testedExecutableSha256 = '10b2423e2368e161774462b0ef1960231ad0af298d564a7bb6a6e78c5e880609';
 
 // Production policy: latest version per supported edition. Steam is the only
 // implemented edition; adding another requires its native bridge port/validation.
@@ -34,13 +36,13 @@ function readGameVersion(executable) {
 
 function assertSupportedGameVersion(executable) {
   const actual = readGameVersion(executable);
-  if (path.basename(executable).toLowerCase() !== 'ts3w.exe' || actual.channel !== supported.channel ||
-      actual.version !== supported.version || actual.code !== supported.code) {
-    const otherEdition = actual.version.startsWith('1.69.') ? ' A edicao EA 1.69 usa outra trilha e ainda nao foi validada neste multiplayer.' : '';
-    throw Error(`Versao do The Sims 3 nao suportada: ${actual.version} (${actual.code}, ${path.basename(executable)}). ` +
-      `Esta versao do multiplayer exige Steam ${supported.version}, Code:${supported.code}, TS3W.exe.${otherEdition}`);
-  }
-  return actual;
+  const sameVersion = actual.version === supported.version && path.basename(executable).toLowerCase() === 'ts3w.exe';
+  if (sameVersion && actual.code === supported.code) return actual;
+  if (sameVersion && fs.existsSync(executable) && fs.statSync(executable).isFile() &&
+      crypto.createHash('sha256').update(fs.readFileSync(executable)).digest('hex') === testedExecutableSha256) return actual;
+  const otherEdition = actual.version.startsWith('1.69.') ? ' A edicao EA 1.69 usa outra trilha e ainda nao foi validada neste multiplayer.' : '';
+  throw Error(`Versao do The Sims 3 nao suportada: ${actual.version} (${actual.code}, ${path.basename(executable)}). ` +
+    `A build validada usa TS3W.exe ${supported.version}.${otherEdition}`);
 }
 
-module.exports = {readGameVersion, assertSupportedGameVersion};
+module.exports = {readGameVersion, assertSupportedGameVersion, testedExecutableSha256};

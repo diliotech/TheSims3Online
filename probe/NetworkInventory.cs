@@ -10,6 +10,7 @@ using Sims3.Gameplay.CAS;
 using Sims3.Gameplay.Core;
 using Sims3.Gameplay.Interfaces;
 using Sims3.Gameplay.Interactions;
+using Sims3.Gameplay.Objects.Vehicles;
 using Sims3.SimIFace;
 using Sims3.SimIFace.CustomContent;
 
@@ -45,6 +46,9 @@ namespace TS3MultiplayerObservation
         private static readonly Dictionary<string, InventoryObjectIdentity> sNetworkInventoryObjects = new Dictionary<string, InventoryObjectIdentity>();
         private static readonly Dictionary<ulong, InventoryObjectIdentity> sNetworkInventoryLocalObjects = new Dictionary<ulong, InventoryObjectIdentity>();
         private static readonly Dictionary<Type, FieldInfo[]> sNetworkInventoryReferenceFields = new Dictionary<Type, FieldInfo[]>();
+        private static readonly MethodInfo sInventoryAddToExplicitStack = typeof(Inventory).GetMethod("AddInternal",
+            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public, null,
+            new Type[] { typeof(IGameObject), typeof(uint), typeof(bool) }, null);
 
         private static void StartNetworkInventory()
         {
@@ -121,6 +125,8 @@ namespace TS3MultiplayerObservation
                 foreach (InventoryItem item in stack.Value.List)
                 {
                     IGameObject value = item == null ? null : item.Object;
+                    CarOwnable driveCar = value as CarOwnable;
+                    if (driveCar != null && sDriveCars.ContainsValue(driveCar)) continue;
                     if (value == null || value.HasBeenDestroyed) throw new InvalidOperationException("inventory contains a missing/destroyed item");
                     InventoryObjectIdentity identity;
                     ulong origin = inventory.Owner is Sim ? NetworkSimId(((Sim)inventory.Owner).SimDescription) : 0;
@@ -573,17 +579,21 @@ namespace TS3MultiplayerObservation
                 throw new InvalidOperationException("inventory item detach rejected type=" + item.Type + " origin=" + item.OriginOwner +
                     " token=" + item.Token + " parentInUse=" + InventoryHasInUseItems(parent));
             uint stack;
-            if (stacks.TryGetValue(item.Stack, out stack))
-            { if (!inventory.TryToAddToStack(item.Object, stack)) return false; }
-            else
-            {
-                stack = inventory.CreateNewStack(item.Object);
-                if (stack == 0) throw new InvalidOperationException("inventory item add rejected type=" + item.Type +
-                    " origin=" + item.OriginOwner + " token=" + item.Token + " canAdd=" + inventory.CanAdd(item.Object) +
-                    " capacity=" + inventory.mMaxInventoryCapacity);
-                stacks.Add(item.Stack, stack);
-            }
-            inventory.SetStackHidden(stack, item.Hidden); return inventory.Contains(item.Object);
+            bool existing = stacks.TryGetValue(item.Stack, out stack);
+            if (!(existing ? inventory.CanAddToStack(item.Object, stack) : inventory.CanAdd(item.Object)))
+                throw new InvalidOperationException("inventory item add rejected type=" + item.Type + " token=" + item.Token +
+                    " stack=" + stack + " capacity=" + inventory.mMaxInventoryCapacity);
+            // EA's CreateNewStack and TryToAddToStack destroy purgeable items (including fish) on
+            // NPCs. A remote avatar and a recovering avatar before selection can both be NPCs.
+            // Use the same native insertion with explicit stack and testPurge=false, as in EA import.
+            if (sInventoryAddToExplicitStack == null) throw new MissingMethodException("Inventory.AddInternal(IGameObject,uint,bool)");
+            uint installed = (uint)sInventoryAddToExplicitStack.Invoke(inventory, new object[] { item.Object, stack, false });
+            if (installed == 0 || (existing && installed != stack) || !inventory.Contains(item.Object))
+                throw new InvalidOperationException("inventory item missing after insertion type=" + item.Type +
+                    " token=" + item.Token + " stack=" + installed);
+            if (!existing) stacks.Add(item.Stack, installed);
+            inventory.SetStackHidden(installed, item.Hidden);
+            return true;
         }
 
         private sealed class GameInventoryTransaction : IInventoryReplicaTransaction
@@ -835,8 +845,12 @@ namespace TS3MultiplayerObservation
                 {
                     if (InventoryCommandWaitCancelled(item, owner, command, epoch))
                     { sNetworkInventoryBarrier.ReleaseSource(owner, command); return false; }
-                    if (DateTime.UtcNow >= deadline || ++yields >= 1000000)
-                        throw new InvalidOperationException("inventory pre-command B0 " + (PlayerNetworkTransportEnabled ? "server commitment" : "transmission") + " timed out sim=" + owner + " id=" + command);
+                    // Once sent, the server can legitimately defer a command until
+                    // the previous group's replicas have drained. It sends a
+                    // commitment or a terminal rejection when that wait ends.
+                    if (!sWireTransmitted.ContainsKey(command) &&
+                        (DateTime.UtcNow >= deadline || ++yields >= 1000000))
+                        throw new InvalidOperationException("inventory pre-command B0 transmission timed out sim=" + owner + " id=" + command);
                     Simulator.Sleep(0);
                 }
                 sNetworkInventoryBarrier.ReleaseSource(owner, command); return true;
@@ -851,11 +865,38 @@ namespace TS3MultiplayerObservation
 
         private static void DestroyStagedInventory(Inventory inventory, List<InventoryReplicaItem> items, Inventory live)
         {
-            if (items != null)
-                foreach (InventoryReplicaItem item in items)
-                    if (item.Object != null && !item.Object.HasBeenDestroyed && (live == null || !IsInNetworkInventory(item.Object, live)))
-                    { if (inventory != null && inventory.Contains(item.Object)) inventory.TryToRemove(item.Object, false); item.Object.Destroy(); }
-            if (inventory != null) inventory.Dispose();
+            try
+            {
+                if (items != null)
+                    foreach (InventoryReplicaItem item in items)
+                        if (item.Object != null && !item.Object.HasBeenDestroyed && (live == null || !IsInNetworkInventory(item.Object, live)))
+                        { if (inventory.Contains(item.Object)) inventory.TryToRemove(item.Object, false); item.Object.Destroy(); }
+            }
+            finally { DisposeStagedInventory(inventory, live); }
+        }
+
+        private static void DisposeStagedInventory(Inventory stage, Inventory live)
+        {
+            try { stage.Dispose(); }
+            finally
+            {
+                // EA ImportContent and Dispose -> DestroyItems both clear the OWNER's UI stack list.
+                // The temporary inventory borrowed the Sim as owner. Rebuild the display from the
+                // actual surviving stacks after cleanup, including when import deferred or rolled back.
+                if (live != null && live.Owner != null && !live.Owner.HasBeenDestroyed && live.Owner.InventoryComp != null)
+                {
+                    InventoryModel model = live.Owner.InventoryComp.InventoryUIModel;
+                    if (model != null && model.Inventory == live)
+                    {
+                        model.ClearInvalidItemStacks();
+                        foreach (uint stack in live.InventoryItems.Keys)
+                            model.StackModifiedCallback(stack, InventoryEvent.kStackCreated, null);
+                        model.StackModifiedCallback(0, InventoryEvent.kInvalidEvent, null);
+                        Log("inventory UI restored owner=" + live.Owner.ObjectId + " stacks=" + live.InventoryItems.Count +
+                            " visible=" + model.InventoryItems.Count);
+                    }
+                }
+            }
         }
 
         private static void ApplyNetworkInventory(PendingInventorySnapshot pending, Sim actor)
@@ -996,6 +1037,8 @@ namespace TS3MultiplayerObservation
         {
             owner = token = 0;
             if (!PlayerModeEnabled || value == null || value.HasBeenDestroyed) return false;
+            CarOwnable driveCar = value as CarOwnable;
+            if (driveCar != null && sDriveCars.ContainsValue(driveCar)) return false;
             InventoryObjectIdentity known;
             if (sNetworkInventoryLocalObjects.TryGetValue(value.ObjectId.Value, out known) && Object.ReferenceEquals(known.Object, value))
             { owner = known.Owner; token = known.Token; return true; }

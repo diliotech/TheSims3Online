@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using Sims3.Gameplay.Actors;
+using Sims3.Gameplay.ActorSystems;
 using Sims3.Gameplay;
 using Sims3.Gameplay.CAS;
 using Sims3.Gameplay.Interactions;
@@ -19,7 +21,7 @@ namespace TS3MultiplayerObservation
         {
             public ulong Sim, Id;
             public bool TransportReady, Started, StartPublished, Failed, Released, OwnerCompleted;
-            public bool ServerAdmitted, DrainQueued, DrainPublished, ServerFinalized;
+            public bool ServerAdmitted, DrainQueued, DrainPublished, ServerFinalized, DriveExitPending;
             public int EmptyPasses;
             public uint Terminal;
             public readonly List<ulong> Participants = new List<ulong>();
@@ -31,6 +33,8 @@ namespace TS3MultiplayerObservation
         private static readonly Dictionary<InteractionInstance, WireAction> sWireMemberActions = new Dictionary<InteractionInstance, WireAction>();
         private static readonly Dictionary<string, WireAction> sWireGroupActions = new Dictionary<string, WireAction>();
         private static readonly Dictionary<ulong, int> sWirePositionLocks = new Dictionary<ulong, int>();
+        private static readonly FieldInfo sWireRunningStack = typeof(InteractionQueue).GetField(
+            "mRunningInteractions", BindingFlags.Instance | BindingFlags.NonPublic);
         private static int sApplyingWireStops;
 
         private static void ResetWireLifecycle()
@@ -169,7 +173,8 @@ namespace TS3MultiplayerObservation
                 }
             if (!action.ServerFinalized) AcquireWireLocks(action);
             RegisterInteractionDecisionMember(interaction, sim, id);
-            if (action.ServerFinalized) StopFinalizedWireMember(action, interaction);
+            if (action.ServerFinalized && previous == null && sApplyingWireStops == 0)
+                StopWireMember(interaction, action.Terminal == 4 ? ExitReason.UserCanceled : ExitReason.CanceledByScript, true);
         }
 
         private static WireAction MatchWireMember(Sim actor, InteractionInstance interaction)
@@ -182,7 +187,30 @@ namespace TS3MultiplayerObservation
             return sWireGroupActions.TryGetValue(NetworkSimId(actor.SimDescription) + ":" + interaction.GroupId, out action) ? action : null;
         }
 
-        private static List<InteractionInstance> SnapshotWireQueue(Sim actor)
+        private static Stack<InteractionInstance> GetWireRunningStack(Sim actor)
+        {
+            return (Stack<InteractionInstance>)sWireRunningStack.GetValue(actor.InteractionQueue);
+        }
+
+        private static void BindWireRunningStack(Sim actor)
+        {
+            Stack<InteractionInstance> running = GetWireRunningStack(actor);
+            if (running == null || running.Count < 2) return;
+            // EA pushes synchronous child interactions above their caller.
+            // Walk bottom-up so a child with its own group inherits the nearest
+            // tracked caller, unless it already belongs to another command.
+            InteractionInstance[] stack = running.ToArray();
+            WireAction caller = null;
+            for (int index = stack.Length - 1; index >= 0; --index)
+            {
+                InteractionInstance item = stack[index];
+                WireAction tracked = MatchWireMember(actor, item);
+                if (tracked != null) caller = tracked;
+                else if (caller != null) AttachWireCallbacks(item, caller.Sim, caller.Id);
+            }
+        }
+
+        private static List<InteractionInstance> SnapshotWireQueue(Sim actor, bool includeCurrent = false)
         {
             List<InteractionInstance> snapshot = new List<InteractionInstance>();
             if (actor == null || actor.InteractionQueue == null) return snapshot;
@@ -192,6 +220,15 @@ namespace TS3MultiplayerObservation
             InteractionInstance transition = actor.InteractionQueue.TransitionInteraction;
             if (running != null && !snapshot.Contains(running)) snapshot.Add(running);
             if (transition != null && !snapshot.Contains(transition)) snapshot.Add(transition);
+            InteractionInstance current = actor.CurrentInteraction;
+            if (includeCurrent && current != null && !snapshot.Contains(current)) snapshot.Add(current);
+            if (includeCurrent)
+            {
+                Stack<InteractionInstance> stack = GetWireRunningStack(actor);
+                if (stack != null)
+                    foreach (InteractionInstance item in stack)
+                        if (item != null && !snapshot.Contains(item)) snapshot.Add(item);
+            }
             return snapshot;
         }
 
@@ -203,7 +240,8 @@ namespace TS3MultiplayerObservation
         private static void ObserveWireQueue(Sim actor)
         {
             if (!PlayerModeEnabled || actor == null || actor.SimDescription == null || actor.InteractionQueue == null) return;
-            List<InteractionInstance> snapshot = SnapshotWireQueue(actor);
+            BindWireRunningStack(actor);
+            List<InteractionInstance> snapshot = SnapshotWireQueue(actor, true);
             foreach (InteractionInstance interaction in snapshot)
             {
                 WireAction action = MatchWireMember(actor, interaction);
@@ -229,6 +267,14 @@ namespace TS3MultiplayerObservation
             sWireStatuses.Add(new WireStatus { Sim = action.Sim, Id = action.Id, Status = 1 });
         }
 
+        private static void MarkWireStarted(WireAction action)
+        {
+            if (!action.Started)
+                Log("rich command local-start sim=" + action.Sim + " id=" + action.Id + " tick=" + unchecked((uint)System.Environment.TickCount));
+            action.Started = true;
+            QueueWireStart(action);
+        }
+
         private static void RequestWireCancellation(WireAction action, Sim reporter)
         {
             if (action.Terminal == 3 || action.Terminal == 4) return;
@@ -246,7 +292,7 @@ namespace TS3MultiplayerObservation
                 foreach (WireMember member in action.Members)
                     if (member.Interaction == interaction) { member.Ended = true; break; }
             if (action.ServerFinalized) return;
-            if (status == 1) { action.Started = true; QueueWireStart(action); return; }
+            if (status == 1) { MarkWireStarted(action); return; }
             if (sApplyingWireStops != 0 || action.Terminal == 3 || action.Terminal == 4 || (action.Terminal == 2 && status == 2)) return;
             if (IsWireUserCancellation(interaction) && actor != null)
             {
@@ -273,7 +319,7 @@ namespace TS3MultiplayerObservation
             if (!sNetworkWorldReady || !PlayerModeEnabled || actor == null || actor.SimDescription == null) return;
             WireAction action = GetWireAction(sim, id);
             if (action.ServerFinalized) return;
-            if (status == 1) { action.Started = true; QueueWireStart(action); return; }
+            if (status == 1) { MarkWireStarted(action); return; }
             if (status < 2 || status > 4 || action.Terminal == 3 || action.Terminal == 4 || (action.Terminal == 2 && status == 2)) return;
             bool localOwner = IsLocalPlayerSim(actor.SimDescription) && NetworkSimId(actor.SimDescription) == sim;
             bool localParticipant = IsLocalPlayerSim(actor.SimDescription) && action.Participants.Contains(NetworkSimId(actor.SimDescription));
@@ -294,7 +340,7 @@ namespace TS3MultiplayerObservation
             Sims3.Gameplay.ActorSystems.InteractionQueue queue = member.Actor.InteractionQueue;
             EqualityComparer<InteractionInstance> comparer = EqualityComparer<InteractionInstance>.Default;
             if ((!member.Ended && comparer.Equals(member.Actor.CurrentInteraction, member.Interaction)) ||
-                comparer.Equals(queue.RunningInteraction, member.Interaction) || comparer.Equals(queue.TransitionInteraction, member.Interaction)) return true;
+                queue.IsRunning(member.Interaction, false) || comparer.Equals(queue.TransitionInteraction, member.Interaction)) return true;
             foreach (InteractionInstance queued in queue.InteractionList)
                 if (comparer.Equals(queued, member.Interaction)) return true;
             return false;
@@ -318,6 +364,9 @@ namespace TS3MultiplayerObservation
                             IsLocalPlayerSim(member.Actor.SimDescription) && IsWireUserCancellation(member.Interaction))
                         { RequestWireCancellation(action, member.Actor); break; }
                 if (HasPendingNetworkTravel(action.Sim, action.Id)) { action.EmptyPasses = 0; continue; }
+                // GetOut may yield after a cancellation has removed the interaction
+                // from the queue. Keep its claim until the seat cleanup completes.
+                if (action.DriveExitPending) { action.EmptyPasses = 0; continue; }
                 bool live = false;
                 foreach (WireMember member in action.Members)
                     if (IsWireMemberPresent(member)) { live = true; break; }
@@ -364,24 +413,59 @@ namespace TS3MultiplayerObservation
             try
             {
                 ExitReason reason = status == 2 ? ExitReason.Finished : (status == 4 ? ExitReason.UserCanceled : ExitReason.CanceledByScript);
+                // Find subinteractions created since the last queue scan before
+                // taking the list we will cancel. Linked actors may expose more members.
+                List<Sim> scanned = new List<Sim>();
+                for (int index = 0; index < action.Members.Count; ++index)
+                {
+                    WireMember member = action.Members[index];
+                    InteractionInstance linked = member.Interaction.LinkedInteractionInstance;
+                    if (linked != null && !sWireMemberActions.ContainsKey(linked))
+                        AttachWireCallbacks(linked, action.Sim, action.Id);
+                    Sim actor = member.Actor;
+                    if (actor.HasBeenDestroyed || actor.InteractionQueue == null || scanned.Contains(actor)) continue;
+                    scanned.Add(actor);
+                    BindWireRunningStack(actor);
+                    foreach (InteractionInstance item in SnapshotWireQueue(actor, true))
+                        if (!sWireMemberActions.ContainsKey(item) && MatchWireMember(actor, item) == action)
+                            AttachWireCallbacks(item, action.Sim, action.Id);
+                }
                 List<WireMember> members = new List<WireMember>(action.Members);
                 // Descendants with the proven GroupId that appear later are
                 // stopped by ObserveWireQueue using the retained tombstone.
                 for (int index = members.Count - 1; index >= 0; --index)
                 {
                     WireMember member = members[index];
-                    if (!IsWireMemberPresent(member) || member.Interaction.Cancelled) continue;
-                    if (!member.Actor.InteractionQueue.CancelInteraction(member.Interaction.Id, reason) &&
-                        (member.Actor.CurrentInteraction == member.Interaction ||
-                         member.Actor.InteractionQueue.IsRunning(member.Interaction, true) || member.Actor.InteractionQueue.TransitionInteraction == member.Interaction))
-                    {
-                        member.Interaction.Cancelled = true;
-                        member.Interaction.CancelledReason = reason;
-                        member.Actor.AddExitReason(reason);
-                    }
+                    if (IsWireMemberPresent(member)) StopWireMember(member.Interaction, reason, !member.Ended);
                 }
             }
             finally { --sApplyingWireStops; }
+        }
+
+        private static void StopWireMember(InteractionInstance interaction, ExitReason reason, bool includeCurrent)
+        {
+            Sim actor = interaction.InstanceActor;
+            if (!interaction.Cancelled)
+            {
+                // The ID overload searches only the list. EA can keep a
+                // linked social in its running stack, transition or current
+                // Sim pointer after it has left that list.
+                if (actor != null && !actor.HasBeenDestroyed && actor.InteractionQueue != null)
+                    actor.InteractionQueue.CancelInteraction(interaction.Id, reason);
+                if (!interaction.Cancelled)
+                {
+                    interaction.Cancelled = true;
+                    interaction.CancelledReason = reason;
+                }
+            }
+            // QueueChanged can run after EA marks the interaction cancelled
+            // but before EA signals the actor. In that callback, requesting
+            // another queue removal by ID can invalidate EA's current index.
+            if (actor != null && !actor.HasBeenDestroyed && actor.InteractionQueue != null &&
+                ((includeCurrent && actor.CurrentInteraction == interaction) ||
+                 actor.InteractionQueue.IsRunning(interaction, false) || actor.InteractionQueue.TransitionInteraction == interaction) &&
+                (actor.ExitReason & reason) == ExitReason.None)
+                actor.AddExitReason(reason);
         }
 
         private static void ReceiveWireLifecycle(ulong sim, ulong id, ulong packed)

@@ -8,7 +8,7 @@ const {loaderSha256} = require('./prepare-asi-loader');
 const root = path.resolve(__dirname, '..');
 const hash = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const gameHashes = {
-  'TS3W.exe': '10b2423e2368e161774462b0ef1960231ad0af298d564a7bb6a6e78c5e880609',
+  'TS3W.exe': require('./game-version-policy').testedExecutableSha256,
   'simcore.package': 'cfec4dc8bf90a67a89437e3871bf20f1146330358a39b4a4f8e41f9b045d8575',
   'scripts.package': '0b6c3cd5ef22ad03df1f33065bcbd4e20bd7f4f29d0a96b6b868f5588b7d0c87',
   'gameplay.package': '9c68db66d62816128b5281ea5dd09e65bb2d0ae4e45db37bf024bb69cbf1d4f0',
@@ -39,6 +39,7 @@ function preflight(game, config, {base = root, expectedGameHashes = gameHashes,
   assertAbsentOrMatching(path.join(bin, 'wininet.dll'), loaderSha256, 'ASI loader');
   assertAbsentOrMatching(path.join(bin, 'TS3RingBridge.asi'), expectedNative('TS3RingBridge.asi'), 'Bridge');
   assertAbsentOrMatching(path.join(bin, 'TS3ChatOverlay.asi'), expectedNative('TS3ChatOverlay.asi'), 'Chat overlay');
+  assertAbsentOrMatching(path.join(bin, 'TS3ChatOverlay-strings.txt'), expectedNative('TS3ChatOverlay-strings.txt'), 'Chat translations');
 
   const observer = JSON.parse(fs.readFileSync(path.join(base, 'release/interaction-observer-manifest.json'), 'utf8'));
   const s3mm = path.join(bin, 'Sims3MonoModder.asi');

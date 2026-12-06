@@ -3,6 +3,9 @@ using System.Reflection;
 using Sims3.Gameplay.Actors;
 using Sims3.Gameplay.Autonomy;
 using Sims3.Gameplay.Interactions;
+#if NATIVE_BUILD_TRACE
+using Sims3.SimIFace;
+#endif
 
 namespace TS3MultiplayerObservation
 {
@@ -112,6 +115,18 @@ namespace TS3MultiplayerObservation
                         " cancelled=" + mInteraction.Cancelled + " cancelReason=" + mInteraction.CancelledReason +
                         " exitReason=" + (actor == null ? "none" : actor.ExitReason.ToString()) +
                         " position=" + (actor == null ? "none" : actor.Position.ToString()));
+#if NATIVE_BUILD_TRACE
+                    NetworkTravelPlan travel;
+                    if (actor != null && actor.LotCurrent != null && !actor.LotCurrent.IsWorldLot &&
+                        sNetworkTravelPlans.TryGetValue(NetworkTravelKey(mSimId, mSourceId), out travel) &&
+                        travel.Kind == "go-here" && travel.Lot == actor.LotCurrent.LotId)
+                    {
+                        short actualRoom = World.GetRoomId(travel.Lot, actor.Position, eRoomDefinition.PlacementBlocking);
+                        short targetRoom = World.GetRoomId(travel.Lot, travel.Requested, eRoomDefinition.PlacementBlocking);
+                        Log("construction route " + state + " id=" + mSourceId + " room=" + actualRoom +
+                            " targetRoom=" + targetRoom + " teleport=" + travel.Enabled);
+                    }
+#endif
                 }
                 catch { }
                 try { RecordWireMember(mInteraction, mSimId, mSourceId, status, actor); }

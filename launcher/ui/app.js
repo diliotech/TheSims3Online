@@ -68,8 +68,10 @@ function updateActions() {
   el('name').disabled = state.busy || state.running;
   el('invitation').disabled = state.busy;
   el('virtual-ip').disabled = state.busy || state.ready;
+  el('game-locale').disabled = state.busy || state.ready || state.running || !state.gameLocales?.length;
   el('end-game').disabled = state.gameClosing;
   el('local-test').disabled = state.busy || state.ready || state.running || !gameReady || !nameValid;
+  el('check-update').disabled = state.busy || state.ready || state.running;
   for (const id of ['lan', 'virtual', 'internet']) el(`network-${id}`).disabled = state.busy || state.ready;
   el('toggle-visibility').disabled = state.busy ||
     (!state.publicVisible && (state.directoryStatus !== 'available' || !online));
@@ -98,7 +100,8 @@ function renderRooms() {
     const info = document.createElement('div'); info.className = 'public-room-info';
     const title = document.createElement('span'); title.className = 'public-room-name'; title.textContent = room.name;
     const meta = document.createElement('span'); meta.className = 'public-room-meta';
-    meta.textContent = `${room.players}/2 · ${room.language}`;
+    const languageKey = {en:'languageEnglish', 'pt-BR':'languagePortuguese', es:'languageSpanish'}[room.language];
+    meta.textContent = `${room.players}/2${languageKey ? ' · ' + word(languageKey) : ''}`;
     info.append(title, meta);
     const button = document.createElement('button'); button.type = 'button';
     button.textContent = word(room.players >= 2 ? 'roomFull' : 'roomJoin');
@@ -108,11 +111,30 @@ function renderRooms() {
   }
 }
 
+let gameLocaleOptions = '';
+function renderGameLocales() {
+  const select = el('game-locale');
+  const locales = state.gameLocales || [];
+  const signature = JSON.stringify([state.language, locales, word('gameLocaleDefault')]);
+  if (signature !== gameLocaleOptions) {
+    gameLocaleOptions = signature;
+    const known = {'en-us':'languageEnglish', 'pt-br':'languagePortuguese', 'es-es':'gameLocaleSpain', 'es-mx':'gameLocaleMexico'};
+    const names = new Intl.DisplayNames([state.language], {type:'language'});
+    select.replaceChildren(new Option(word('gameLocaleDefault'), ''));
+    for (const locale of locales) {
+      const label = known[locale] ? word(known[locale]) : names.of(locale);
+      select.add(new Option(`${label} (${locale})`, locale));
+    }
+  }
+  select.value = locales.includes(state.gameLocale) ? state.gameLocale : '';
+}
+
 function render() {
   document.documentElement.lang = state.language;
+  renderGameLocales();
   for (const [id, key] of Object.entries({
-    heading:'heading', subheading:'subheading', 'tab-join':'join', 'tab-host':'host',
-    'tab-public':'roomsTab', 'end-game':'endGame', 'local-test-text':'localTest',
+    heading:'heading', subheading:'subheading', 'game-locale-label':'gameLocaleLabel', 'tab-join':'join', 'tab-host':'host',
+    'tab-public':'roomsTab', 'end-game':'endGame', 'local-test-text':'localTest', 'check-update':'checkUpdate',
     'name-label':'name', 'name-hint':'nameRules', 'join-label':'joinLabel',
     paste:'paste', 'join-action':'joinAction', 'host-note':'hostNote', 'host-action':'hostAction',
     'ready-lead':'readyLead', 'ready-help':'readyHelp', 'host-link-label':'hostLink',
@@ -125,6 +147,7 @@ function render() {
     el(id).textContent = word(key);
   el('minimize').setAttribute('aria-label', word('minimize'));
   el('close').setAttribute('aria-label', word('close'));
+  el('network-options').setAttribute('aria-label', word('networkLabel'));
   el('invitation').placeholder = word('codePlaceholder');
   el('virtual-ip').placeholder = word('virtualIpPlaceholder');
   if (document.activeElement !== el('virtual-ip')) el('virtual-ip').value = state.virtualIp || '';
@@ -135,7 +158,8 @@ function render() {
     unsupported:'gameUnsupported',error:'gameError'}[state.gameStatus] || 'gameError';
   el('game-check-text').textContent = word(gameKey);
   el('game-check').dataset.state = state.gameStatus;
-  el('game-check').title = state.gameMessage || '';
+  el('game-check').title = state.gameStatus === 'unsupported' ?
+    [word('gameSupportedRelease'), state.gameVersion].filter(Boolean).join(' · ') : word(gameKey);
   el('select-game').hidden = state.gameStatus === 'ready' || state.gameStatus === 'checking';
   el('internet-check-text').textContent = word(state.internetStatus === 'online' ? 'internetOnline' :
     state.internetStatus === 'offline' ? 'internetOffline' : 'internetChecking');
@@ -150,8 +174,8 @@ function render() {
   el('end-game').textContent = word(state.gameClosing ? 'endingGame' : 'endGame');
   el('running-title').textContent = word(state.testMode ?
     state.testGamesStarted < 2 ? 'testStartingTitle' : 'testRunningTitle' : 'runningTitle');
-  el('running-detail').textContent = word(state.testMode ?
-    state.testGamesStarted < 2 ? 'testStartingDetail' : 'testRunningDetail' : 'runningDetail');
+  el('running-detail').textContent = state.stages?.length ? state.stages.map((stage, index) =>
+    (state.testMode ? `#${index + 1} · ` : '') + word(`stage${stage}`)).join('  |  ') : word('runningDetail');
   renderRooms();
   const host = state.mode === 'host';
   const publicTab = state.mode === 'public';
@@ -176,6 +200,7 @@ window.launcher = {
   receive(message) {state = {...state, ...message}; render();},
   setCode(code) {el('invitation').value = code; updateActions();}
 };
+el('game-locale').onchange = () => send('gameLocale', el('game-locale').value);
 el('tab-join').onclick = () => send('mode', {mode:'join', name:el('name').value});
 el('tab-host').onclick = () => send('mode', {mode:'host', name:el('name').value});
 el('tab-public').onclick = () => send('mode', {mode:'public', name:el('name').value});
@@ -186,6 +211,7 @@ for (const id of ['lan', 'virtual', 'internet'])
   el(`network-${id}`).onclick = () => send('hostNetwork', id);
 el('toggle-visibility').onclick = () => send(state.publicVisible ? 'hide' : 'publish');
 el('start-game').onclick = () => send('start');
+el('check-update').onclick = () => send('update');
 el('local-test').onclick = () => {if (!el('local-test').disabled)
   send('localTest', {name:el('name').value});};
 el('end-game').onclick = () => {if (!el('end-game').disabled) send('endGame');};

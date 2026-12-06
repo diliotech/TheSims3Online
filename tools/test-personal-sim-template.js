@@ -12,18 +12,17 @@ const game = path.join(root, 'game');
 const cache = path.join(root, 'cache');
 fs.mkdirSync(path.join(game, 'Library'), {recursive: true});
 fs.mkdirSync(cache);
-const bytes = Buffer.alloc(140);
-bytes.write('DBPF'); bytes.writeUInt32LE(2, 4); bytes.writeUInt32LE(1, 0x24);
-bytes.writeUInt32LE(36, 0x2c); bytes.writeUInt32LE(104, 0x40);
-bytes.writeUInt32LE(0xb4dd716b, 108); bytes.writeUInt32LE(1, 120);
-bytes.writeUInt32LE(96, 124); bytes.writeUInt32LE(8, 128);
-bytes.writeUInt32LE(8, 132); bytes.writeUInt32LE(0x0001ffff, 136);
+const bytes = require('./tests/player-package-fixture')();
 const client = {identityDocuments: identity, documents: game, sessionDirectory: cache,
   identity: {slot: 1, incarnation: 2, restoring: false}};
 try {
   assert.equal(template.stage(client, game, storage), false);
-  fs.writeFileSync(path.join(cache, 'player-1-2.package'), bytes);
-  template.watch(client, game, storage)();
+  const exportFile = path.join(cache, 'player-1-2.package');
+  fs.writeFileSync(exportFile, bytes.subarray(0, 100));
+  const finishExport = template.watch(client, game, storage);
+  assert.equal(template.read(identity, storage), null, 'a partial native copy is never committed');
+  fs.writeFileSync(exportFile, bytes);
+  finishExport();
   assert.deepEqual(template.read(identity, storage), bytes);
   template.store(identity, bytes, storage);
   assert.deepEqual(template.read(identity, storage), bytes);
@@ -31,6 +30,14 @@ try {
   assert.deepEqual(fs.readFileSync(path.join(game, 'Library', template.STAGED_NAME)), bytes);
   assert.equal(template.stage({...client, identity: {...client.identity, restoring: true}}, game, storage), false);
   const record = template.paths(identity, storage);
+  const readFile = fs.readFileSync;
+  fs.readFileSync = function(file, ...args) {
+    if (file === record.packageFile) throw Object.assign(Error('simulated sharing violation'), {code: 'EBUSY'});
+    return readFile(file, ...args);
+  };
+  try { assert.throws(() => template.read(identity, storage), {code: 'EBUSY'}); }
+  finally { fs.readFileSync = readFile; }
+  assert.deepEqual(template.read(identity, storage), bytes, 'a temporary read failure preserves the model');
   if (process.platform === 'win32') execFileSync('attrib.exe', ['-h', record.packageFile], {windowsHide: true});
   const edited = Buffer.from(bytes); edited[96] ^= 1; fs.writeFileSync(record.packageFile, edited);
   assert.equal(template.read(identity, storage), null);
@@ -43,7 +50,7 @@ try {
   assert.equal(fs.existsSync(path.join(game, 'Library', template.STAGED_NAME)), false);
   fs.writeFileSync(path.join(cache, 'player-1-2.package'), bytes);
   stop();
-  assert.deepEqual(template.read(identity, storage), bytes);
+  assert.equal(template.read(identity, storage), null, 'a random fallback after rejection cannot become a CAS model');
   const startup = path.join(root, 'startup-game');
   const startupStorage = path.join(root, 'startup-sims');
   fs.mkdirSync(path.join(startup, 'Library'), {recursive: true});
@@ -65,6 +72,13 @@ try {
   const noCapture = template.watch(client, startup, startupStorage, {capture: false});
   noCapture();
   assert.equal(template.read(identity, startupStorage), null);
+  // A late rejection from a different room only refers to its own staged bytes.
+  template.store(identity, bytes, startupStorage);
+  template.stage(client, startup, startupStorage);
+  template.store(identity, edited, startupStorage);
+  fs.writeFileSync(path.join(startup, template.REJECTED_NAME), '');
+  template.watch(client, startup, startupStorage, {capture: false})();
+  assert.deepEqual(template.read(identity, startupStorage), edited);
   console.log('Personal Sim: CAS routes, capture only after CAS, recovery bypass and tamper rejection passed.');
 } finally {
   if (path.dirname(root) !== os.tmpdir() || !path.basename(root).startsWith('ts3-personal-sim-test-')) throw Error('Unsafe test cleanup.');

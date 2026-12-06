@@ -42,7 +42,11 @@ If my edition is unsupported, a prerequisite is missing, or an existing file con
 
 ## Play with the launcher
 
+For local player testing, the single-file Windows installer includes the launcher, its runtime, the starting world and the mod with NoIntroMaxis. Open `TheSims3OnlineSetup.exe` if you received the installer. Build instructions and the local output path are in the [setup guide](docs/SETUP-AND-BUILD.md).
+
 Get the project files on each Windows PC, then open [`TheSims3OnlineLauncher.exe`](release/TheSims3OnlineLauncher.exe). The launcher checks your game and helps you get started. It is available in English, Brazilian Portuguese and Spanish.
+
+Mod interactions, notifications, loading captions and the in-game chat interface follow the game's language. [Supported languages and translation guide](docs/LOCALIZATION.md)
 
 - **Play:** enter a friend's invitation code to join their room.
 - **Host:** create a room, share its code with a friend and start your game. You can choose your local network, an existing virtual network or a temporary internet connection.
@@ -52,12 +56,27 @@ This early version supports up to two players with The Sims 3 Steam 1.67 on Wind
 
 ## What happens when you join a session
 
+- **Your Sim can return.** Confirming a Sim in the customized CAS saves a personal template. A new room can load that Sim directly into the world. Returning to the same room uses the server's confirmed progress, including the last safe position and inventory.
 - **You enter from a chosen save.** The server distributes a verified copy of its configured `.sims3` save to each player. The game loads that copy with `-worldFile`, skipping the main menu's save selection. Normal loading still takes place, and the original save is preserved.
 - **Your personal content stays separate.** Each client gets a clean temporary Documents profile containing the multiplayer mod and controlled preferences. Personal mods, custom content, saves, and caches are not copied into the session.
 - **Expansions are disabled for the session.** The native bridge makes the multiplayer game process see only base-game content. It does not uninstall packs or change their files. The mod verifies the actual base-game flags before continuing.
 - **The neighborhood is reserved for players.** The mod removes non-player Sims from the running copy and suppresses systems that generate more NPCs, services, pets, and traffic. Empty households needed internally by the game may remain.
-- **Session controls are restricted.** Buy and Build mode, public cheats, UI saving, Edit Town, and several menus are blocked. The session also controls game speed, autonomy, aging, story progression, and weather. Coverage of every internal game path still needs testing.
+- **Session controls are restricted.** The mod blocks the public cheat console, UI saving, Edit Town, and several menus. It also controls game speed, autonomy, aging, story progression, and weather.
 - **Players can chat in real time.** The in-game overlay displays messages and player presence through the session's chat relay, with supported speech bubbles above Sims.
+
+## Buy and build in multiplayer
+
+Buy Mode uses the game's catalog and placement grid while the simulation keeps running. With your Sim inside a lot, use **Enter Buy Mode**, the Buy button, or **F2**. The mod mirrors confirmed placements, moves, rotations, finishes, and removals. **F1** returns to Live Mode.
+
+Build Mode is available in the local diagnostic build through **Enter Build Mode (diagnostics)**, the Build button, or **F3**. In two-window tests, the other player stayed in Live Mode while walls, foundations, stairs, basements, pools, and other edits arrived. Visiting Sims could use the finished basement and pool while the author kept the editor open. The first mirrored foundation can still display an extra line across the slab. [Controls, test setup, and validation status](docs/LIVE-BUILD-BUY.md)
+
+## Drive in the world
+
+Choose **Drive** on your Sim to spawn a car or reuse your parked one. Use **WASD** to drive, **H** for the horn, **R** to change station, **T** to toggle the radio and **Q** to exit. The camera follows by default. Press **V** to change views or hold the right mouse button and drag to orbit and tilt the follow camera.
+
+Another player can request a ride from the car's menu. The driver approves or declines it. When you exit while touching an empty parking space, the server assigns it in request order. [Vehicle controls and technical guide](docs/MANUAL-DRIVING.md)
+
+Cars use progressive steering, front-wheel steering animation, suspension pitch and roll, angle-sensitive impacts, and spatial engine and tire sounds.
 
 ## Requirements
 
@@ -100,7 +119,7 @@ A dedicated server can run without The Sims 3 installed if it has a prepared cop
 
 ### Restrictions during multiplayer
 
-The mod fixes speed at Normal and applies the shared policy for autonomy, story progression, aging, weather, and other controls. `probe/SessionRestrictions.cs` disables **Buy and Build mode** buttons, lot flags, and testing cheats; it returns to Live mode if another path enters a restricted mode. The bridge consumes F2/F3 and Ctrl+Shift+C. `probe/SessionUiPolicy.cs` blocks saving through the UI, Edit Town, the options menu, and known modal dialogs. Coverage of every internal path still needs controlled testing. See [session policy](docs/SESSION-POLICY.md).
+The mod fixes speed at Normal and applies the shared policy for autonomy, story progression, aging, weather, and other controls. The session gates Buy and diagnostic Build entry on the selected Sim, lot, and available game hooks. It returns to Live Mode after an unauthorized transition. The native bridge filters the public cheat console, and the UI policy blocks saving, Edit Town, the options menu, and known modal dialogs. [Session policy](docs/SESSION-POLICY.md)
 
 The baseline save is never updated to represent the live session. The server holds player checkpoints, not a complete EA world snapshot. A crash can lose unconfirmed progress; the current late-join path cancels live actions. See [synchronization and recovery](docs/SYNCHRONIZATION-AND-RECOVERY.md).
 

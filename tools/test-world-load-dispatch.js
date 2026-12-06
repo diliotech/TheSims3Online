@@ -56,6 +56,7 @@ namespace Sims3.UI {
 }
 namespace TS3MultiplayerObservation {
  public partial class Bootstrap {
+  private static string ModText(string key, params object[] arguments) { return key; }
   private static bool MultiplayerWorldQuitting,MultiplayerSessionFailed,PlayerModeEnabled=true,sBridgeAvailable=true;
   private const uint BuildThreadObservation=0xffffffe6;
   private static int sEventCount=777,WorldState,WorldStateWrites,BootstrapCalls,PumpStarts,PolicyCalls,Unsubscribes,QueueAttaches,UiSubscriptions;
@@ -72,6 +73,8 @@ namespace TS3MultiplayerObservation {
    if(FailBootstrap)FailMultiplayerSession("BOOTSTRAP_TEST","fixture bootstrap failure");
   }
   private static void ApplySessionPolicy(){PolicyCalls++;}
+  private static void StartBaselinePreparation(){}
+  private static void RestorePlayerNormalSpeed(){}
   private static void LogSessionPolicy(){}
   private static void Unsubscribe(){Unsubscribes++;}
   private static void OnEvent(object value){}

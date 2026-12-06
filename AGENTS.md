@@ -1,5 +1,9 @@
 # Project rules
 
+- Every multiplayer build, installer and in-game test must use the mod package with all 14 verified NoIntroMaxis video replacements embedded.
+- English, Brazilian Portuguese, and Spanish are the minimum required languages for every new player-facing text. Additional languages are welcome. Use the STBL catalog for interactions, paths, tooltips, notifications, and other text displayed by TS3. Use the corresponding translation catalog for the launcher, overlay, and native startup dialogs. Follow [LOCALIZATION.md](docs/LOCALIZATION.md) to add a language and verify the build.
+- All project text shown in the game process must follow the game locale. This includes notifications, tooltips, overlays, driving and ride prompts, both chat interfaces and their system notices, and native startup and error dialogs. Use the game locale through STBL or the shared native resolver in `native/game_ui_language.h`. The launcher's own interface uses its separate language setting. Preserve player-authored text as entered. Verify the locale source, catalog coverage, and relevant tests without opening TS3, following [LOCALIZATION.md](docs/LOCALIZATION.md#verify-without-opening-ts3).
+
 - Environment: native Windows with PowerShell. Do not assume Bash, Linux, or WSL. Do not use Linux-only shell commands. Prefer `rg`; use `npm.cmd` and `npx.cmd` instead of `npm` and `npx`.
 - Keep PowerShell commands simple. Put JSON processing, multiline text, complex replacements, and file transformations in a JavaScript file under `scripts/` or `tools/`, then run it with `node`. After a quoting or syntax error, change strategy instead of retrying shell variations.
 - Before completing work, run relevant focused tests or builds, `git status --short`, and `git diff --check`; inspect the diff. Preserve existing user changes and never expose `.env` secrets.

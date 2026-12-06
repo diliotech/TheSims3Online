@@ -10,6 +10,7 @@
 #include <vector>
 #include "network_transport.h"
 #include "base_game_filter.h"
+#include "ring_bridge_strings.h"
 
 #pragma comment(lib, "user32.lib")
 
@@ -261,19 +262,20 @@ static BOOL CALLBACK FindOwnedGameWindow(HWND window, LPARAM context) {
     }
     return TRUE;
 }
-static bool FatalShutdown(const wchar_t* code, const wchar_t* message) {
+static bool FatalShutdown(const wchar_t* code, const wchar_t* message, const wchar_t* displayMessage = nullptr) {
     if ((!MultiplayerRequested() && !BaselinePreparationRequested()) || InterlockedCompareExchange(&fatalLatched, 1, 0)) return false;
     ShutdownActiveTransportSocket();
     LogFatal(code, message);
     OwnedWindowSearch search = {GetCurrentProcessId(), nullptr};
     EnumWindows(FindOwnedGameWindow, reinterpret_cast<LPARAM>(&search));
     wchar_t alert[1400] = {};
-    _snwprintf_s(alert, _TRUNCATE, L"Esta instancia do jogo encontrou uma falha e nao pode continuar.\r\n\r\n%s\r\n\r\nCodigo: %s\r\n\r\nAo confirmar, esta instancia sera encerrada.", message, code);
+    const auto& words = RingBridgeWords();
+    _snwprintf_s(alert, _TRUNCATE, words.alert, displayMessage ? displayMessage : ManagedFailureWords(words, code), code);
     const UINT flags = MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST | MB_TASKMODAL;
-    int result = fatalAlertHook ? fatalAlertHook(search.window, alert, L"The Sims 3 Multiplayer - falha", flags) : MessageBoxW(search.window, alert, L"The Sims 3 Multiplayer - falha", flags);
+    int result = fatalAlertHook ? fatalAlertHook(search.window, alert, words.title, flags) : MessageBoxW(search.window, alert, words.title, flags);
     if (!result && !fatalAlertHook) {
         Log("fatal owned dialog failed; retrying visible unowned dialog");
-        result = MessageBoxW(nullptr, alert, L"The Sims 3 Multiplayer - falha", flags);
+        result = MessageBoxW(nullptr, alert, words.title, flags);
     }
     Log(result ? "fatal alert acknowledged; terminating this game process" : "fatal alert unavailable; terminating this game process");
     if (fatalExitHook) fatalExitHook(FatalExitCode);
@@ -293,7 +295,7 @@ static void ProcessFatalMailbox(volatile unsigned char* ring) {
     }
     if (!validCode || !code[0]) wcscpy_s(code, L"INVALID_FATAL_PAYLOAD");
     if (!CopyMailboxString(fatal->message, message) || !message[0])
-        wcscpy_s(message, L"O mod multiplayer nao conseguiu informar os detalhes da falha.");
+        wcscpy_s(message, L"No managed failure details");
     // Acceptance is published before the dialog. The game VM never has to wait
     // for either ordinary file IO or for the user to acknowledge the alert.
     MemoryBarrier();
@@ -307,9 +309,9 @@ static void ProcessFatalMailbox(volatile unsigned char* ring) {
 static void ServiceMultiplayerWatchdog(volatile unsigned char* ring) {
     const WatchdogFailure failure = CheckMultiplayerWatchdog(ring, GetTickCount64());
     if (failure == WatchdogFailure::MissingRing)
-        FatalShutdown(L"NATIVE_RING_TIMEOUT", L"O componente de scripts do multiplayer nao iniciou dentro do tempo de carregamento permitido.");
+        FatalShutdown(L"NATIVE_RING_TIMEOUT", L"Managed ring startup timed out", RingBridgeWords().ringTimeout);
     else if (failure == WatchdogFailure::RelayUnavailable)
-        FatalShutdown(L"NATIVE_RELAY_TIMEOUT", L"A conexao com o servidor multiplayer foi perdida ou o servidor parou de responder. Esta instancia sera encerrada para proteger a sessao.");
+        FatalShutdown(L"NATIVE_RELAY_TIMEOUT", L"Event relay watchdog timed out", RingBridgeWords().relayTimeout);
 }
 static bool FileFingerprint(const wchar_t* path, wchar_t (&fingerprint)[1024], DWORD& error) {
     fingerprint[0] = 0;
@@ -437,7 +439,7 @@ static void ProcessFileMailbox(volatile unsigned char* ring) {
             mailbox->error = ERROR_SUCCESS;
             MemoryBarrier();
             InterlockedExchange(&mailbox->state, 2);
-            FatalShutdown(destination[0] ? destination : L"MANAGED_FAILURE", source[0] ? source : L"Falha no mod multiplayer.");
+            FatalShutdown(destination[0] ? destination : L"MANAGED_FAILURE", source[0] ? source : L"No managed failure details");
             return;
         }
     }
@@ -663,11 +665,11 @@ static void Log(const char* msg) {
 }
 static DWORD WINAPI Worker(LPVOID) {
     if (profileHookFailed) {
-        FatalShutdown(L"ISOLATED_PROFILE", L"Nao foi possivel ativar o perfil temporario isolado. O multiplayer nao pode usar seus Documentos pessoais e sera encerrado.");
+        FatalShutdown(L"ISOLATED_PROFILE", L"Isolated profile activation failed", RingBridgeWords().isolatedProfile);
         return 23;
     }
     if (baseGameFilterFailed) {
-        FatalShutdown(L"BASE_GAME_FILTER", L"Nao foi possivel selecionar somente o jogo base nesta versao do executavel. O multiplayer sera encerrado.");
+        FatalShutdown(L"BASE_GAME_FILTER", L"Base game filter activation failed", RingBridgeWords().baseGameFilter);
         return 22;
     }
     if (InterlockedCompareExchange(&running, 1, 0)) return 20;
@@ -678,7 +680,10 @@ static DWORD WINAPI Worker(LPVOID) {
         reinterpret_cast<LPCWSTR>(&Worker), &pinnedModule);
     StartMultiplayerWatchdog(GetTickCount64());
     const TS3Network::Configuration network = TS3Network::ReadConfiguration();
-    if (network.mode && !network.valid) { FatalShutdown(L"NETWORK_CONFIG", L"Configuracao de servidor multiplayer invalida ou incompleta."); return 21; }
+    if (network.mode && !network.valid) {
+        FatalShutdown(L"NETWORK_CONFIG", L"Invalid multiplayer server configuration", RingBridgeWords().networkConfig);
+        return 21;
+    }
     WSADATA ws; const bool networkReady = WSAStartup(MAKEWORD(2,2), &ws) == 0;
     if (!networkReady) Log("WSAStartup failed; native file/log service remains active");
     char session[64] = {}; sprintf_s(session, "%lu-%llu", GetCurrentProcessId(), GetTickCount64());

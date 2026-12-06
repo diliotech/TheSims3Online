@@ -1,0 +1,16 @@
+{
+  "name": "o_codexDriveFrontImpact",
+  "actor": "x",
+  "source": "codex-drive-front-impact",
+  "joint": "transformBone",
+  "axis": "X",
+  "frameRate": 30,
+  "anglesDegrees": [
+    { "frame": 0, "degrees": 0 },
+    { "frame": 2, "degrees": 1.5 },
+    { "frame": 4, "degrees": 2.25 },
+    { "frame": 7, "degrees": -0.55 },
+    { "frame": 10, "degrees": 0.2 },
+    { "frame": 13, "degrees": 0 }
+  ]
+}

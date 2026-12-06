@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using Sims3.Gameplay;
+using Sims3.Gameplay.Actors;
 using Sims3.Gameplay.Core;
 using Sims3.UI;
 using Sims3.UI.Hud;
@@ -18,11 +19,30 @@ namespace TS3MultiplayerObservation
         private static bool sSessionConsoleReflectionChecked;
         private static FieldInfo sSessionConsoleDialogField;
         private static readonly Dictionary<Lot, bool> sSessionBuildLotFlags = new Dictionary<Lot, bool>();
+#if NATIVE_BUILD_TRACE
+        private static readonly Dictionary<ulong, bool> sReplicatedDisplayFloors = new Dictionary<ulong, bool>();
+
+        private static void MarkReplicatedDisplayFloors(ulong lot)
+        {
+            sReplicatedDisplayFloors[lot] = true;
+            Predicate<ulong> refresh = AppDomain.CurrentDomain.GetData("TS3MP.NativeFloorHudRefresh") as Predicate<ulong>;
+            if (refresh != null) refresh(lot);
+        }
+#endif
 
         private static void StartSessionRestrictions()
         {
             StopSessionRestrictions();
             sSessionRestrictionsStarted = true;
+#if NATIVE_BUILD_TRACE
+            AppDomain.CurrentDomain.SetData("TS3MP.ReplicatedDisplayFloors",
+                new Predicate<ulong>(sReplicatedDisplayFloors.ContainsKey));
+#endif
+#if NATIVE_BUY_TRIAL
+            AppDomain.CurrentDomain.SetData("TS3MP.NativeBuyHudEntry", new Predicate<int>(OpenBuyFromHud));
+            AppDomain.CurrentDomain.SetData("TS3MP.NativeBuyPieBlocked", new Predicate<Sim>(BuyPresenceBlocks));
+            AppDomain.CurrentDomain.SetData("TS3MP.NativeBuyTooltipStatus", new Converter<Sim, string>(BuyPresenceTooltip));
+#endif
             LotManager.EnteringBuildBuyMode += OnSessionBuildBuyEntering;
             TrySubscribeSessionOptions();
             sSessionOptionsDirty = true;
@@ -31,6 +51,20 @@ namespace TS3MultiplayerObservation
         private static void StopSessionRestrictions()
         {
             if (sSessionRestrictionsStarted) LotManager.EnteringBuildBuyMode -= OnSessionBuildBuyEntering;
+            ResetBuyPresence();
+#if NATIVE_BUILD_TRACE
+            AppDomain.CurrentDomain.SetData("TS3MP.ReplicatedDisplayFloors", null);
+            sReplicatedDisplayFloors.Clear();
+#endif
+#if NATIVE_BUY_TRIAL
+            sNativeBuyTrialLot = null;
+            sNativeBuyTrialQueued = false;
+            sNativeBuyHudQueued = false;
+            AppDomain.CurrentDomain.SetData("TS3MP.NativeBuyPauseGate", null);
+            AppDomain.CurrentDomain.SetData("TS3MP.NativeBuyHudEntry", null);
+            AppDomain.CurrentDomain.SetData("TS3MP.NativeBuyPieBlocked", null);
+            AppDomain.CurrentDomain.SetData("TS3MP.NativeBuyTooltipStatus", null);
+#endif
             sSessionRestrictionsStarted = false;
             sSessionRestrictionsReported = false;
             if (sSessionOptionsModel != null)
@@ -126,19 +160,41 @@ namespace TS3MultiplayerObservation
             ApplyQueuedSessionOptions();
             try
             {
+#if NATIVE_BUY_TRIAL && NATIVE_BUY_AUTO
+                QueueNativeBuyTrial();
+#endif
                 Cheats.sTestingCheatsEnabled = false;
                 Cheats.sMovieMakerModeEnabled = false;
                 GameStates.sAlwaysAllowBuildBuy = false;
-                HudController.EnableBuildMode = false;
-                HudController.EnableBuyMode = false;
+                bool buildHud = false, buyHud = false;
+#if NATIVE_BUY_TRIAL
+                bool hudReady = BuyReadyFromHud();
+                buyHud = GameStates.IsBuyState || hudReady;
+#if NATIVE_BUILD_TRACE
+                buildHud = GameStates.GetInWorldSubState() is BuildModeState ||
+                    (hudReady && Object.Equals(AppDomain.CurrentDomain.GetData("TS3MP.NativeBuildHudHookReady"), true));
+#endif
+#endif
+                HudController.EnableBuildMode = buildHud;
+                HudController.EnableBuyMode = buyHud;
                 foreach (Lot lot in LotManager.AllLots)
                 {
                     if (lot == null || lot.IsWorldLot) continue;
                     if (!sSessionBuildLotFlags.ContainsKey(lot)) sSessionBuildLotFlags.Add(lot, lot.BuildBuyEnabledOnLot);
-                    if (lot.BuildBuyEnabledOnLot) lot.BuildBuyEnabledOnLot = false;
+                    bool allow = false;
+#if NATIVE_BUY_TRIAL
+                    allow = NativeBuyTrialActive() && lot == sNativeBuyTrialLot;
+#endif
+                    if (lot.BuildBuyEnabledOnLot != allow) lot.BuildBuyEnabledOnLot = allow;
                     if (lot.BuildBuyOnThisLotCheatEnabled) lot.BuildBuyOnThisLotCheatEnabled = false;
                 }
-                if (sPlayerSelected && GameStates.IsBuildBuyLikeState)
+                bool allowBuyMode = false;
+#if NATIVE_BUY_TRIAL
+                allowBuyMode = NativeBuyTrialActive() && (NativeBuildBuyStateMatches() || KeepNativeBuyRunning()) &&
+                    LotManager.ActiveLot == sNativeBuyTrialLot;
+                if (allowBuyMode) ObserveNativeBuyTrial();
+#endif
+                if (sPlayerSelected && GameStates.IsBuildBuyLikeState && !allowBuyMode)
                 {
                     GameStates.TransitionToLiveMode();
                     Log("session restrictions rejected build/buy transition");
@@ -146,7 +202,7 @@ namespace TS3MultiplayerObservation
                 if (!sSessionRestrictionsReported)
                 {
                     sSessionRestrictionsReported = true;
-                    Log("session restrictions build=False buy=False testingCheats=" + Cheats.sTestingCheatsEnabled +
+                    Log("session restrictions build=" + buildHud + " buy=" + buyHud + " testingCheats=" + Cheats.sTestingCheatsEnabled +
                         " nativeShortcutGate=required lots=" + sSessionBuildLotFlags.Count);
                 }
             }

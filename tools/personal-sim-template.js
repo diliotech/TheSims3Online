@@ -8,10 +8,33 @@ const {validatePlayerPackage} = require('./player-package-guard');
 const STAGED_NAME = 'TS3MP_personal_template.package';
 const REJECTED_NAME = 'TS3MP-template-rejected.flag';
 
+function recordAt(root, id, generation, directory) {
+  const prefix = generation ? 'sim' : id;
+  return {root, id, generation, directory, packageFile: path.join(directory, prefix + '.package'),
+    sealFile: path.join(directory, prefix + '.json'), keyFile: path.join(directory, prefix + '.key')};
+}
+
+function records(root, id, cleanupPending = false) {
+  const result = [recordAt(root, id, 0, root)];
+  if (!fs.existsSync(root)) return result;
+  for (const item of fs.readdirSync(root, {withFileTypes: true})) {
+    if (!item.isDirectory() || !item.name.startsWith(id + '.')) continue;
+    const suffix = item.name.slice(id.length + 1);
+    if (/^[1-9]\d{0,14}$/.test(suffix)) result.push(recordAt(root, id, Number(suffix), path.join(root, item.name)));
+    else if (cleanupPending) {
+      const owner = /^pending-([1-9]\d{0,9})-[A-Za-z0-9]{6}$/.exec(suffix);
+      if (!owner) continue;
+      try {process.kill(Number(owner[1]), 0);} catch (error) {
+        if (error.code === 'ESRCH') removeRecord(recordAt(root, id, 1, path.join(root, item.name)));
+      }
+    }
+  }
+  return result.sort((a, b) => b.generation - a.generation);
+}
+
 function paths(identityDocuments, storageRoot = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), '.local', 'share'), 'TS3Multiplayer', 'saved-sims')) {
   const id = crypto.createHash('sha256').update(path.resolve(identityDocuments).toLowerCase()).digest('hex');
-  const directory = path.resolve(storageRoot);
-  return {directory, packageFile: path.join(directory, `${id}.package`), sealFile: path.join(directory, `${id}.json`), keyFile: path.join(directory, `${id}.key`)};
+  return records(path.resolve(storageRoot), id)[0];
 }
 
 function checkedFile(file) {
@@ -22,13 +45,24 @@ function checkedFile(file) {
 
 function seal(key, bytes) {return crypto.createHmac('sha256', key).update(bytes).digest('hex');}
 
-function discard(record) {
+function removeRecord(record) {
   for (const file of [record.packageFile, record.sealFile, record.keyFile]) {
     try {
       if (path.dirname(file) !== record.directory) throw Error('personal-sim-invalid-path');
       unhide(file);
       fs.unlinkSync(file);
     } catch (error) {if (error.code !== 'ENOENT') throw error;}
+  }
+  if (record.generation) {
+    try {fs.rmdirSync(record.directory);} catch (error) {if (error.code !== 'ENOENT') throw error;}
+  }
+}
+
+function discard(record) {
+  // An older generation may still be present if its writer exited just after commit.
+  // Remove oldest first so rejecting a model can never reactivate an earlier one.
+  for (const old of records(record.root, record.id).reverse()) {
+    if (old.generation <= record.generation) removeRecord(old);
   }
 }
 
@@ -42,7 +76,7 @@ function unhide(file) {
 
 function read(identityDocuments, storageRoot) {
   const record = paths(identityDocuments, storageRoot);
-  if (!fs.existsSync(record.packageFile)) return null;
+  if (!record.generation && !fs.existsSync(record.packageFile)) return null;
   try {
     const bytes = checkedFile(record.packageFile);
     validatePlayerPackage(bytes);
@@ -55,6 +89,12 @@ function read(identityDocuments, storageRoot) {
       throw Error('personal-sim-seal-mismatch');
     return bytes;
   } catch (error) {
+    // The next writer may have finished publishing and retired this generation
+    // after our directory lookup but before we finished opening its three files.
+    if (error.code === 'ENOENT' && paths(identityDocuments, storageRoot).generation !== record.generation)
+      return read(identityDocuments, storageRoot);
+    // A sharing violation or disk I/O failure says nothing about the model's integrity.
+    if (error.code && error.code !== 'ENOENT') throw error;
     discard(record);
     console.warn(`Modelo pessoal do Sim descartado: ${error.message}`);
     return null;
@@ -63,29 +103,36 @@ function read(identityDocuments, storageRoot) {
 
 function store(identityDocuments, bytes, storageRoot) {
   validatePlayerPackage(bytes);
-  const record = paths(identityDocuments, storageRoot);
-  fs.mkdirSync(record.directory, {recursive: true, mode: 0o700});
-  let key;
-  if (fs.existsSync(record.keyFile)) key = checkedFile(record.keyFile);
-  else {
-    key = crypto.randomBytes(32);
-    fs.writeFileSync(record.keyFile, key, {flag: 'wx', mode: 0o600});
-  }
-  if (key.length !== 32) throw Error('personal-sim-invalid-key');
-  const packageTemp = `${record.packageFile}.new-${crypto.randomUUID()}`;
-  const sealTemp = `${record.sealFile}.new-${crypto.randomUUID()}`;
+  const {root, id} = paths(identityDocuments, storageRoot);
+  fs.mkdirSync(root, {recursive: true, mode: 0o700});
+  const directory = fs.mkdtempSync(path.join(root, id + '.pending-' + process.pid + '-'));
+  const pending = recordAt(root, id, 1, directory);
+  const key = crypto.randomBytes(32);
+  const options = {flag: 'wx', mode: 0o600, flush: true};
+  let published = false;
   try {
-    fs.writeFileSync(packageTemp, bytes, {flag: 'wx', mode: 0o600});
-    fs.writeFileSync(sealTemp, JSON.stringify({version: 1, hmac: seal(key, bytes)}) + '\n', {flag: 'wx', mode: 0o600});
-    unhide(record.packageFile);
-    unhide(record.sealFile);
-    fs.renameSync(packageTemp, record.packageFile);
-    fs.renameSync(sealTemp, record.sealFile);
-    for (const file of [record.directory, record.keyFile, record.packageFile, record.sealFile]) hide(file);
-  } finally {
-    for (const file of [packageTemp, sealTemp]) if (fs.existsSync(file)) fs.unlinkSync(file);
-  }
-  return record;
+    fs.writeFileSync(pending.packageFile, bytes, options);
+    fs.writeFileSync(pending.keyFile, key, options);
+    fs.writeFileSync(pending.sealFile, JSON.stringify({version: 1, hmac: seal(key, bytes)}) + '\n', options);
+    for (const file of [root, directory, pending.packageFile, pending.keyFile, pending.sealFile]) hide(file);
+    for (;;) {
+      const previous = records(root, id, true), generation = previous[0].generation + 1;
+      if (generation >= 1e15) throw Error('personal-sim-generation-limit');
+      const destination = path.join(root, id + '.' + generation);
+      try {fs.renameSync(directory, destination);}
+      catch (error) {
+        if (['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(error.code) && records(root, id)[0].generation >= generation) continue;
+        throw error;
+      }
+      published = true;
+      // Only retire generations visible before this publication. A concurrent
+      // CAS writer may have published another complete model in the meantime.
+      for (const old of previous) {
+        try {removeRecord(old);} catch (error) {console.warn(`Modelo anterior do CAS preservado: ${error.message}`);}
+      }
+      return recordAt(root, id, generation, destination);
+    }
+  } finally { if (!published) removeRecord(pending); }
 }
 
 function stage(client, gameDirectory, storageRoot) {
@@ -99,7 +146,8 @@ function stage(client, gameDirectory, storageRoot) {
 function prepareStartup(client, gameDirectory, {recoverPersonalSim = true, openCasWhenNoSavedSim = true, storageRoot} = {}) {
   if (client.identity.restoring) return {openCas: false, staged: false};
   const identity = client.identityDocuments || client.documents;
-  const hadPackage = recoverPersonalSim && fs.existsSync(paths(identity, storageRoot).packageFile);
+  const record = recoverPersonalSim && paths(identity, storageRoot);
+  const hadPackage = record && (record.generation > 0 || fs.existsSync(record.packageFile));
   const staged = recoverPersonalSim && stage(client, gameDirectory, storageRoot);
   return {openCas: openCasWhenNoSavedSim && !hadPackage, staged};
 }
@@ -108,29 +156,34 @@ function watch(client, gameDirectory, storageRoot, {capture = true} = {}) {
   if (client.identity.restoring) return () => {};
   const source = path.join(client.sessionDirectory, `player-${client.identity.slot}-${client.identity.incarnation}.package`);
   const rejected = path.join(gameDirectory, REJECTED_NAME);
-  let finished = false, rejectionHandled = false;
+  let finished = false, lastError = null;
   function poll() {
     if (finished) return;
-    if (!rejectionHandled && fs.existsSync(rejected)) {
-      discard(paths(client.identityDocuments || client.documents, storageRoot));
+    if (fs.existsSync(rejected)) {
       const staged = path.join(gameDirectory, 'Library', STAGED_NAME);
       if (fs.existsSync(staged)) {
-        const info = fs.lstatSync(staged);
-        if (!info.isFile() || info.isSymbolicLink()) throw Error('personal-sim-invalid-staged-file');
+        const rejectedBytes = checkedFile(staged);
+        const current = paths(client.identityDocuments || client.documents, storageRoot);
+        try {
+          if (checkedFile(current.packageFile).equals(rejectedBytes)) discard(current);
+        } catch (error) {if (error.code !== 'ENOENT') throw error;}
         fs.unlinkSync(staged);
       }
-      rejectionHandled = true;
+      finished = true;
       console.warn('Modelo pessoal do Sim rejeitado pelo jogo; um Sim aleatorio sera criado.');
     } else if (capture && fs.existsSync(source)) {
-      try {
-        store(client.identityDocuments || client.documents, checkedFile(source), storageRoot);
-        console.log('Sim criado no CAS salvo como modelo pessoal.');
-      } catch (error) {console.warn(`Modelo pessoal do Sim nao salvo: ${error.message}`);}
+      // The native export copies directly to this name. Seeing it does not mean
+      // Windows has finished writing the DBPF index at the end of the file.
+      store(client.identityDocuments || client.documents, checkedFile(source), storageRoot);
       finished = true;
+      console.log('Sim criado no CAS salvo como modelo pessoal.');
     }
   }
   function guardedPoll() {
-    try {poll();} catch (error) {console.warn(`Modelo pessoal do Sim: ${error.message}`);}
+    try {poll();} catch (error) {
+      if (lastError !== error.message) console.warn(`Modelo pessoal do Sim: ${error.message}`);
+      lastError = error.message;
+    }
   }
   const timer = setInterval(guardedPoll, 1000);
   guardedPoll();

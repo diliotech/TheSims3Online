@@ -63,8 +63,24 @@ namespace TS3MultiplayerObservation
                 string payload = ReadInteractionPayloadFile(sPlayerSessionDirectory + "\\control\\repair-" + sim + "-" + revision + ".wire");
                 if (WireHash(payload) != checksum) throw new InvalidOperationException("server repair checksum mismatch");
                 WireReader reader = new WireReader(payload);
-                if (reader.Token() != "TS3REPAIR1" || UInt64.Parse(reader.Token(), CultureInfo.InvariantCulture) != sim ||
+                string kind = reader.Token();
+                if ((kind != "TS3REPAIR1" && kind != "TS3FISHXP1") || UInt64.Parse(reader.Token(), CultureInfo.InvariantCulture) != sim ||
                     UInt64.Parse(reader.Token(), CultureInfo.InvariantCulture) != revision) throw new InvalidOperationException("server repair identity mismatch");
+                if (kind == "TS3FISHXP1")
+                {
+                    ulong generation = UInt64.Parse(reader.Token(), CultureInfo.InvariantCulture);
+                    uint sequence = UInt32.Parse(reader.Token(), CultureInfo.InvariantCulture);
+                    string expected = reader.Token(), desired = reader.Token(); reader.End();
+                    if (sim <= PlayerNetworkBase || sim > PlayerNetworkBase + 2 || sim == PlayerNetworkBase + (ulong)sPlayerSlot ||
+                        IsPlayerDisconnected(sim) || (generation >> 32) != PlayerIncarnation((int)(sim - PlayerNetworkBase)) ||
+                        AppliedNetworkInventoryGeneration(sim) != generation || ServerRepairPending(sim)) return;
+                    PlayerStateSnapshot state;
+                    SimDescription description = FindNetworkSim(sim);
+                    if (description != null && description.CreatedSim != null && PlayerStateCanReconcile(description.CreatedSim) &&
+                        sPlayerStateSnapshots.TryGetValue(sim, out state) && state.Mask == 7 && !state.Invalidated && state.Sequence == sequence)
+                        ApplyFishingProgress(description, expected, desired);
+                    return;
+                }
                 PendingServerRepair repair = new PendingServerRepair { Sim = sim, Revision = revision };
                 repair.InventoryGeneration = UInt64.Parse(reader.Token(), CultureInfo.InvariantCulture);
                 repair.ManifestKey = reader.Token(); repair.PackageKey = reader.Token();
@@ -152,6 +168,11 @@ namespace TS3MultiplayerObservation
                     writer.Token(actor.Position.x.ToString("R", CultureInfo.InvariantCulture)); writer.Token(actor.Position.y.ToString("R", CultureInfo.InvariantCulture)); writer.Token(actor.Position.z.ToString("R", CultureInfo.InvariantCulture));
                     writer.Token(((uint)actor.CurrentOutfitCategory).ToString(CultureInfo.InvariantCulture)); writer.Token(actor.CurrentOutfitIndex.ToString(CultureInfo.InvariantCulture));
                     writer.Token(LogicalNetworkInventoryDigest(actor).ToString(CultureInfo.InvariantCulture)); writer.Token("1");
+                    if (observed != reporter)
+                    {
+                        string fishing = FishingProgress(description);
+                        if (fishing != null) writer.Token(fishing);
+                    }
                     string payload = writer.Text.ToString();
                     NativeCreateDirectory(sPlayerSessionDirectory + "\\state");
                     WriteInteractionPayloadFile(sPlayerSessionDirectory + "\\state\\" + reporter + "-" + revision + ".wire", payload);

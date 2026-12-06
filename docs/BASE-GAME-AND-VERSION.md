@@ -3,6 +3,8 @@ Permanent rule: agility without overengineering, reuse what exists and validate 
 
 # Base game and supported version
 
+The current setup accepts `TS3W.exe` version `1.67.2.024037` with the tested executable and content hashes. Store labels can differ for the same binary. A regression test verified this with a copy of the installed game executable and an alternate SKU label. Build 1.69 still needs validation with its own executable and packages.
+
 Later update: All starts also require a [clean temporary profile](TEMPORARY-PROFILES.md). The current contentmode is `base-only-clean-profile-v1`. The lower hashes record the first step of the base-only selection; use the release manifests for current distributable hashes.
 
 The repository now includes a [prepared Sunset Valley starting save](BASELINE-SAVE.md) made in base-game mode. Statements below about an older baseline or a pending package describe the dated 2026-11-01 experiment. The included save has passed hash and network distribution checks and later loaded in a two-process same-PC `/2` test. A full clean-clone multiplayer test on another machine remains open.

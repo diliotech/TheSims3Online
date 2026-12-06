@@ -1,9 +1,16 @@
 const net = require('node:net');
+const {LiveBuyPlacement} = require('./live-buy-placements');
+const {LiveBuildWalls} = require('./live-build-walls');
 
 const PlayerSpawnAnnouncement = 0xffffffd0;
 const PositionSnapshot = 0xfffffff0;
 const PlayerStateFrames = new Set([0xffffffa0, 0xffffffa1, 0xffffffa2]);
-const OwnerSyncFrames = new Set([0xffffffa3, 0xffffffa6, 0xffffffa9, 0xffffffaa, 0xffffffab, 0xffffffac, 0xffffffb2, 0xffffffb3]);
+const ManualWalkPoseStart = 0xffffffda, ManualWalkPoseFinish = 0xffffffdb;
+const OwnerSyncFrames = new Set([0xffffffa3, 0xffffffa6, 0xffffffa7, 0xffffffa8, 0xffffffa9, 0xffffffaa, 0xffffffab, 0xffffffac, 0xffffffae, 0xffffffaf, 0xffffffb2, 0xffffffb3, 0xffffffbc, 0xffffffbd, 0xffffffbe, 0xffffffbf, 0xffffffd1, 0xffffffd2, 0xffffffd3, 0xffffffd4, 0xffffffd5, 0xffffffd6, ManualWalkPoseStart, ManualWalkPoseFinish]);
+const isManualWalkPose = event => event.eventType === ManualWalkPoseStart || event.eventType === ManualWalkPoseFinish;
+const isManualWalkTerminal = event => isManualWalkPose(event) && (BigInt(event.target) >> 63n) === 1n;
+const DrivePoseStart = 0xffffffa7;
+const DrivePoseFinish = 0xffffffa8;
 const PlayerSimBase = 0x5453335000000000n;
 const PlayerDisconnected = 0xffffffad;
 const ServerControlFrames = new Set([PlayerDisconnected, 0xffffffc2, 0xffffffc3, 0xffffffc4, 0xffffffc6]);
@@ -28,14 +35,29 @@ function createRelay({ port = 47637, host = '127.0.0.1', queueLimit = 1024, auth
     if (!authority) return peer.queue;
     if ((event.eventType === 0xffffffb0 || event.eventType === 0xffffffc7) && event.source === session)
       return peer.control;
+    // A7 with target zero ends a drive. It must survive pose coalescing and
+    // queue saturation, and keep its order among other action control frames.
+    if (event.eventType === DrivePoseStart && event.target === '0') return peer.critical;
+    if (isManualWalkTerminal(event)) return peer.critical;
     // A3 establishes the inventory generation consumed by B0. Keep these
     // frames and lifecycle B1 in sender order, ahead of routine observations.
-    return event.eventType === 0xffffffa3 || event.eventType === 0xffffffb0 || event.eventType === 0xffffffb1
+    return event.eventType === LiveBuyPlacement || event.eventType === 0xffffffd8 ||
+      event.eventType === 0xffffffa3 || event.eventType === 0xffffffb0 || event.eventType === 0xffffffb1 ||
+      (event.eventType >= 0xffffffbc && event.eventType <= 0xffffffbf)
       ? peer.critical : peer.queue;
   }
   function enqueue(peer, event, session) {
     const queue = deliveryQueue(peer, event, session);
     if (queue.includes(event)) return;
+    if (queue === peer.queue && (event.eventType === DrivePoseStart || event.eventType === DrivePoseFinish)) {
+      // A transform is replaceable state. Keep at most the latest complete
+      // A7/A8 pair, while preserving a frame already offered for DELACK.
+      for (let index = queue.length - 1; index >= 0; --index)
+        if (queue[index] !== peer.delivery?.item && queue[index].sim === event.sim &&
+            (event.eventType === DrivePoseStart ?
+              queue[index].eventType === DrivePoseStart || queue[index].eventType === DrivePoseFinish :
+              queue[index].eventType === DrivePoseFinish)) queue.splice(index, 1);
+    }
     if (queue === peer.queue && (event.eventType === 0xffffffa0 || event.eventType === 0xffffffb2 || event.eventType === 0xffffffc7)) {
       // Position snapshots, absolute funds and peer checkpoint notices
       // supersede older values for the same Sim. Preserve an offered frame until its
@@ -47,6 +69,24 @@ function createRelay({ port = 47637, host = '127.0.0.1', queueLimit = 1024, auth
     }
     if (queue === peer.control) queue.splice(peer.delivery?.queue === queue ? 1 : 0, 0, event);
     else queue.push(event);
+  }
+  function queueFullFor(peer, event, session) {
+    const queue = deliveryQueue(peer, event, session);
+    if (queue !== peer.queue || (event.eventType !== DrivePoseStart && event.eventType !== DrivePoseFinish))
+      return queue.length >= queueLimit;
+    const replaceable = queue.filter(item => item !== peer.delivery?.item && item.sim === event.sim &&
+      (event.eventType === DrivePoseStart ?
+        item.eventType === DrivePoseStart || item.eventType === DrivePoseFinish : item.eventType === DrivePoseFinish)).length;
+    // Reserve a second slot for the A8 half of an ordinary A7 update.
+    const needed = event.eventType === DrivePoseStart && event.target !== '0' ? 2 : 1;
+    return queue.length - replaceable + needed > queueLimit;
+  }
+  function manualWalkQueuedPoses(peer, sim, terminal = false) {
+    // DELACK for the first half can precede the managed client's consumption
+    // by a full pump. Protect the matching second half until it is delivered.
+    const offeredHeader = terminal ? undefined : peer.manualWalkOffered.get(sim);
+    return peer.queue.filter(item => item !== peer.delivery?.item && item.sim === sim &&
+      isManualWalkPose(item) && (BigInt(item.target) >> 32n) !== offeredHeader);
   }
   const server = net.createServer(socket => {
     socket.setEncoding('utf8');
@@ -83,7 +123,8 @@ function createRelay({ port = 47637, host = '127.0.0.1', queueLimit = 1024, auth
               .filter(owner => owner.session !== session)
               .flatMap(owner => [owner.announcement, owner.position, owner.inventory, owner.funds, owner.relationships].filter(Boolean));
             if (authority?.replay) replay.push(...authority.replay(session));
-            peer = { queue: [], replay, control: [], critical: [], delivery: null, last: null, socket: null };
+            peer = { queue: [], replay, control: [], critical: [], delivery: null, last: null, socket: null,
+              skippedDrive: new Set(), manualWalkOffered: new Map() };
             peers.set(session, peer);
           }
           if (peer.socket && peer.socket !== socket) peer.socket.destroy();
@@ -100,6 +141,8 @@ function createRelay({ port = 47637, host = '127.0.0.1', queueLimit = 1024, auth
           if (peer.last !== null && seq !== ((peer.last + 1) >>> 0)) return reject('sequence-gap', fields);
           const kind = Number(fields[3]);
           if (ServerControlFrames.has(kind)) return reject('client-control-frame', fields);
+          if (!authority && kind === LiveBuildWalls) return reject('wall-authority-required', fields);
+          if (!authority && (kind === ManualWalkPoseStart || kind === ManualWalkPoseFinish)) return reject('manual-walk-authority-required', fields);
           if (authority && LegacyExecutableFrames.has(kind)) return reject('legacy-executable-frame-disabled', fields);
           const simKey = BigInt(fields[4]).toString();
           const owner = playerOwners.get(simKey);
@@ -151,8 +194,27 @@ function createRelay({ port = 47637, host = '127.0.0.1', queueLimit = 1024, auth
           }
           // Keep acquired backlog for reconnects, but do not accumulate new work
           // for offline sessions: abandoned sessions must not stall live players.
-          const targets = route ? [...peers.entries()].filter(([id, target]) => (id !== session || decision.echo) && target.socket && !target.socket.destroyed) : [];
-          if (targets.some(([id, target]) => deliveryQueue(target, event, id).length >= queueLimit)) {
+          const candidates = route ? [...peers.entries()].filter(([id, target]) => (id !== session || decision.echo) && target.socket && !target.socket.destroyed) : [];
+          const drivePose = (kind === DrivePoseStart && event.target !== '0') || kind === DrivePoseFinish;
+          const delivery = decision.delivery || [event];
+          const walkPose = kind === ManualWalkPoseFinish && !isManualWalkTerminal(event);
+          // Transforms are disposable: an overloaded spectator can catch the
+          // next pose. Other frames still use BUSY to protect ordered state.
+          const targets = drivePose ? candidates.filter(([id, target]) => {
+            if (kind === DrivePoseFinish && target.skippedDrive.has(event.sim)) {
+              target.skippedDrive.delete(event.sim); return false;
+            }
+            if (queueFullFor(target, event, id)) {
+              if (kind === DrivePoseStart) target.skippedDrive.add(event.sim);
+              return false;
+            }
+            if (kind === DrivePoseStart) target.skippedDrive.delete(event.sim);
+            return true;
+          }) : walkPose ? candidates.filter(([, target]) =>
+            target.queue.length - manualWalkQueuedPoses(target, event.sim).length + delivery.length <= queueLimit) : candidates;
+          if (!drivePose && !walkPose && targets.some(([id, target]) => delivery.length === 1 ?
+              queueFullFor(target, delivery[0], id) :
+              deliveryQueue(target, delivery[0], id).length + delivery.length > queueLimit)) {
             onReject({session, reason: 'delivery-queue-full', eventType: kind});
             socket.write('BUSY\n'); continue;
           }
@@ -172,7 +234,15 @@ function createRelay({ port = 47637, host = '127.0.0.1', queueLimit = 1024, auth
             });
           } else if (kind === PositionSnapshot && owner?.session === session) owner.position = event;
           else if (snapshotName && owner?.session === session) owner[snapshotName] = event;
-          for (const [id, target] of targets) enqueue(target, event, id);
+          for (const [id, target] of targets) {
+            if (kind === ManualWalkPoseFinish) {
+              const terminal = isManualWalkTerminal(event);
+              const obsolete = manualWalkQueuedPoses(target, event.sim, terminal);
+              for (const item of obsolete) target.queue.splice(target.queue.indexOf(item), 1);
+              if (terminal) target.manualWalkOffered.delete(event.sim);
+            }
+            for (const frame of delivery) enqueue(target, frame, id);
+          }
           peer.last = seq;
           onEvent(event, targets.length);
           socket.write(`ACK ${session} ${seq}\n`);
@@ -183,6 +253,8 @@ function createRelay({ port = 47637, host = '127.0.0.1', queueLimit = 1024, auth
             if (queue.length) peer.delivery = {item: queue[0], queue};
           }
           const item = peer.delivery?.item;
+          if (item?.eventType === ManualWalkPoseStart && !isManualWalkTerminal(item))
+            peer.manualWalkOffered.set(item.sim, BigInt(item.target) >> 32n);
           socket.write(item ? `MSG ${item.source} ${item.sequence} ${item.eventType} ${item.sim} ${item.actor} ${item.target}\n` : 'NONE\n');
         } else if (session && fields.length === 3 && fields[0] === 'DELACK') {
           const peer = peers.get(session);
@@ -190,6 +262,8 @@ function createRelay({ port = 47637, host = '127.0.0.1', queueLimit = 1024, auth
           const item = peer.delivery?.item || queue[0];
           if (!item || item.source !== fields[1] || String(item.sequence) !== fields[2]) return reject('invalid-delivery-ack', fields);
           if (queue[0] === item) queue.shift();
+          if (item.eventType === ManualWalkPoseFinish && peer.manualWalkOffered.get(item.sim) === (BigInt(item.target) >> 32n))
+            peer.manualWalkOffered.delete(item.sim);
           peer.delivery = null; socket.write('DELIVERED\n');
         } else return reject('invalid-command', fields);
       }
@@ -211,6 +285,7 @@ function createRelay({ port = 47637, host = '127.0.0.1', queueLimit = 1024, auth
             for (let index = queue.length - 1; index >= 0; --index)
               if (queue[index].sim === sim && queue[index] !== peer.delivery?.item) queue.splice(index, 1);
           }
+          peer.manualWalkOffered.delete(sim);
           peer.control.push(event);
         }
         // Keep terminal action tombstones: the remaining replicas may still
@@ -256,9 +331,13 @@ function createRelay({ port = 47637, host = '127.0.0.1', queueLimit = 1024, auth
   }
   function reactivate(sim) {
     sim = String(sim); retiredSlots.delete(sim); playerOwners.delete(sim);
+    // Let the survivor finish terminal controls for the old incarnation
+    // before it receives the new roster announcement.
     for (const peer of peers.values()) for (const queue of [peer.queue, peer.replay, peer.control, peer.critical])
       for (let index = queue.length - 1; index >= 0; --index)
-        if (queue[index].sim === sim && queue[index] !== peer.delivery?.item) queue.splice(index, 1);
+        if (queue[index].sim === sim && queue[index] !== peer.delivery?.item &&
+            !(queue[index].source === '0-0' && (queue[index].eventType === 0xffffffb1 || queue[index].eventType === 0xffffffc4)))
+          queue.splice(index, 1);
   }
   return { server, peers, playerOwners, actionStates, reset, emitControl, deliver, reactivate, listen: () => new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, () => { server.off('error', reject); resolve(server.address()); }); }) };
 }
@@ -278,4 +357,4 @@ if (require.main === module) {
   relay.listen().then(address => console.log(`Relay local ouvindo ${address.address}:${address.port}`)).catch(error => { console.error(error); process.exitCode = 1; });
   chat.listen().then(address => console.log(`Chat local ouvindo ${address.address}:${address.port}`)).catch(error => { console.error(error); process.exitCode = 1; relay.server.close(); });
 }
-module.exports = { createRelay, PlayerSpawnAnnouncement, PlayerDisconnected, PositionSnapshot, PlayerSimBase, PlayerStateFrames, OwnerSyncFrames };
+module.exports = { createRelay, PlayerSpawnAnnouncement, PlayerDisconnected, PositionSnapshot, PlayerSimBase, PlayerStateFrames, OwnerSyncFrames, ManualWalkPoseStart, ManualWalkPoseFinish, isManualWalkTerminal };

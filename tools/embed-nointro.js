@@ -60,7 +60,8 @@ class EmbedNoIntro {
         try { return Merge(args); } catch(Exception error) { Console.Error.WriteLine(error.Message); return 1; }
     }
     static int Merge(string[] args) {
-        if(args.Length!=3 || File.Exists(args[2]))throw new Exception("Expected SOURCE INPUT NEW_OUTPUT");
+        bool verify = args.Length == 2;
+        if(!verify && (args.Length!=3 || File.Exists(args[2])))throw new Exception("Expected SOURCE INPUT [NEW_OUTPUT]");
         IPackage source=Package.OpenPackage(0,Path.GetFullPath(args[0]),false);
         IPackage target=null;
         Dictionary<string,string> before=null, videos=new Dictionary<string,string>();
@@ -77,11 +78,13 @@ class EmbedNoIntro {
                 videos.Add(key,digest);
                 string existing;
                 if(before.TryGetValue(key,out existing)) { if(existing!=digest)throw new Exception("Conflicting existing video resource: "+key); continue; }
+                if(verify)throw new Exception("Missing NoIntroMaxis video: "+key);
                 MemoryStream input=new MemoryStream(bytes); addedStreams.Add(input);
                 target.AddResource(new ResourceKey{ResourceType=entry.ResourceType,ResourceGroup=entry.ResourceGroup,Instance=entry.Instance},input,false);
                 ++added;
             }
             if(videos.Count!=14 || names!=1)throw new Exception("Unexpected NoIntro inventory");
+            if(verify)return 0;
             target.SaveAs(Path.GetFullPath(args[2]));
         } finally {
             if(target!=null)Package.ClosePackage(0,target); Package.ClosePackage(0,source);
@@ -134,4 +137,8 @@ if (require.main === module) {
   if (process.argv.length !== 3) throw Error('Usage: node tools/embed-nointro.js artifacts/package.package');
   console.log(JSON.stringify(embedNoIntro(process.argv[2]), null, 2));
 }
-module.exports = {embedNoIntro, verifyNoIntroAsset};
+function verifyEmbeddedNoIntro(file) {
+  verifyNoIntroAsset();
+  run(buildHelper(), [canonicalAsset, path.resolve(file)]);
+}
+module.exports = {embedNoIntro, verifyNoIntroAsset, verifyEmbeddedNoIntro};

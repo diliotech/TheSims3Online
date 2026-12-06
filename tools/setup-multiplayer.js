@@ -33,9 +33,12 @@ function findGame(options, existing) {
     ...['C', 'D', 'E', 'F'].flatMap(drive => [
       `${drive}:/SteamLibrary/steamapps/common/The Sims 3/Game/Bin/TS3W.exe`,
       `${drive}:/Games/SteamLibrary/steamapps/common/The Sims 3/Game/Bin/TS3W.exe`,
+      `${drive}:/Program Files/EA Games/The Sims 3/Game/Bin/TS3.exe`,
+      `${drive}:/Program Files (x86)/Origin Games/The Sims 3/Game/Bin/TS3W.exe`,
+      `${drive}:/Program Files (x86)/Origin Games/The Sims 3/Game/Bin/TS3.exe`,
     ])];
   const game = candidates.find(candidate => candidate && fs.existsSync(candidate) && fs.statSync(candidate).isFile());
-  if (!game) throw Error('The Sims 3 executable was not found. Pass --game with the full path to TS3W.exe; do not substitute another edition.');
+  if (!game) throw Error('The Sims 3 executable was not found. Select the executable in Game/Bin to check its version.');
   return path.resolve(game);
 }
 
@@ -53,18 +56,20 @@ function stageFile(source, destination, expectedHash, expectedBytes) {
 
 function stageRelease() {
   const packageManifest = JSON.parse(fs.readFileSync(path.join(root, 'release/manifest.json'), 'utf8'));
+  if (packageManifest.includesNoIntro !== true) throw Error('A release precisa incluir NoIntroMaxis.');
   stageFile(packageManifest.file, 'artifacts/TS3MultiplayerObservation-v35.package', packageManifest.sha256, packageManifest.bytes);
   const native = JSON.parse(fs.readFileSync(path.join(root, 'release/native-manifest.json'), 'utf8'));
   const targets = new Map([
     ['release/TS3RingBridge.asi', 'artifacts/native/TS3RingBridge.asi'],
     ['release/TS3ChatOverlay.asi', 'artifacts/native/TS3ChatOverlay-real.asi'],
+    ['release/TS3ChatOverlay-strings.txt', 'artifacts/native/TS3ChatOverlay-strings.txt'],
     ['release/TS3WindowLayout.exe', 'artifacts/native/TS3WindowLayout.exe'],
   ]);
   for (const item of native.files) {
     const destination = targets.get(item.file);
     if (destination) stageFile(item.file, destination, item.sha256, item.bytes);
   }
-  if (targets.size !== 3 || [...targets.keys()].some(file => !native.files.some(item => item.file === file)))
+  if (targets.size !== 4 || [...targets.keys()].some(file => !native.files.some(item => item.file === file)))
     throw Error('Native release manifest is incomplete.');
   const observer = JSON.parse(fs.readFileSync(path.join(root, 'release/interaction-observer-manifest.json'), 'utf8'));
   if (observer.api !== 3 || sourceHash(path.join(root, observer.source)) !== observer.sourceSha256 ||

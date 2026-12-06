@@ -12,6 +12,7 @@ using Sims3.Gameplay.Core;
 using Sims3.Gameplay.EventSystem;
 using Sims3.Gameplay.Interactions;
 using Sims3.Gameplay.Interfaces;
+using Sims3.Gameplay.Objects.Vehicles;
 using Sims3.Gameplay.Socializing;
 using Sims3.Gameplay.Utilities;
 using Sims3.SimIFace;
@@ -28,7 +29,6 @@ namespace TS3MultiplayerObservation
         private static EventListener sSuccess;
         private static EventListener sCanceled;
         private static int sEventCount;
-        private static string sBridgeStatus = "nao testada";
         private static IntPtr sBuffer = IntPtr.Zero;
         private static unsafe byte* sBufferPtr;
         private static AlarmHandle sAutoLoadAlarm = AlarmHandle.kInvalidHandle;
@@ -117,7 +117,7 @@ namespace TS3MultiplayerObservation
                 if (String.IsNullOrEmpty(saveId)) return;
                 sAutoLoadAlarm = AlarmManager.Global.AddAlarmRepeating(1f, TimeUnit.Seconds, TryAutoLoad, 1f, TimeUnit.Seconds, "TS3AutoLoadSave", AlarmType.NeverPersisted, null);
                 Log("autoload scheduled save=" + saveId);
-                try { StyledNotification.Show(new StyledNotification.Format("TS3 autoload agendado: " + saveId, StyledNotification.NotificationStyle.kGameMessagePositive)); } catch { }
+                try { StyledNotification.Show(new StyledNotification.Format(ModText("Debug.AutoloadScheduled", saveId), StyledNotification.NotificationStyle.kGameMessagePositive)); } catch { }
             }
             catch (Exception ex) { Log("autoload schedule error=" + ex.GetType().Name + " " + ex.Message); }
         }
@@ -167,9 +167,8 @@ namespace TS3MultiplayerObservation
                 string marker = "TS3NETRINGV002!!";
                 for (int i = 0; i < marker.Length; i++) sBufferPtr[i] = (byte)marker[i];
                 sBridgeAvailable = true;
-                sBridgeStatus = "fila pronta";
             }
-            catch (Exception ex) { sBridgeAvailable = false; sBridgeStatus = ex.GetType().Name; }
+            catch (Exception ex) { sBridgeAvailable = false; Log("bridge allocation failed: " + ex.GetType().Name); }
         }
 
         private static unsafe bool PublishShared(uint eventType, ulong sim, ulong actor, ulong target)
@@ -189,7 +188,10 @@ namespace TS3MultiplayerObservation
             // export publishes D0. Owner-only frames must follow D0 in this same
             // FIFO; otherwise the relay correctly rejects an unknown owner.
             if (PlayerModeEnabled && !sPlayerRegistrationPublished &&
-                ((eventType >= 0xffffffa0 && eventType <= 0xffffffac) ||
+                ((eventType >= 0xffffffa0 && eventType <= 0xffffffac) || eventType == DriveHorn || eventType == DriveImpact ||
+                 eventType == DriveCarContactStart || eventType == DriveCarContactFinish ||
+                 (eventType >= DriveParkStart && eventType <= DriveParkPushFinish) ||
+                 (eventType >= DriveRideRequest && eventType <= DriveRadio) ||
                  (eventType >= 0xffffffb0 && eventType <= 0xffffffb3))) return false;
             uint write = *(uint*)(sBufferPtr + 16);
             uint read = *(uint*)(sBufferPtr + 20);
@@ -223,6 +225,13 @@ namespace TS3MultiplayerObservation
         private static void InitializeLoadedWorld()
         {
             if (MultiplayerWorldQuitting || MultiplayerSessionFailed) return;
+#if DRIVE_NATIVE_MOTION_TRIAL
+            // The isolated PMA probe owns only its disposable test scene.
+            // Do not start player bootstrap, event listeners, or the network pump.
+            try { RunLocalNativeMotionTrial(); }
+            catch (Exception ex) { Log("LOCAL DRIVE NATIVE MOTION start failed " + ex.GetType().Name + " " + ex.Message); }
+            return;
+#endif
             try
             {
                 StartBaselinePreparation();
@@ -252,7 +261,7 @@ namespace TS3MultiplayerObservation
                 FailMultiplayerSession("WORLD_LOAD", ex.GetType().Name + ": " + ex.Message);
             }
             if (MultiplayerSessionFailed) return;
-            try { StyledNotification.Show(new StyledNotification.Format(sBridgeAvailable ? "TS3 rede pronta; autonomia=" + AutonomyRestrictions.GetLevel() + "; pets=" + AutonomyRestrictions.GetLevel(false) : "TS3 rede: falha na fila", StyledNotification.NotificationStyle.kGameMessagePositive)); }
+            try { StyledNotification.Show(new StyledNotification.Format(sBridgeAvailable ? ModText("Debug.NetworkReady") : ModText("Debug.NetworkQueueFailed"), StyledNotification.NotificationStyle.kGameMessagePositive)); }
             catch (Exception ex) { Log("notification error=" + ex.GetType().Name); }
         }
 
@@ -264,7 +273,11 @@ namespace TS3MultiplayerObservation
                 if (sApplyingRemote && e.Id == EventTypeId.kEventSimSelected) return ListenerAction.Keep;
                 if (e.Id == EventTypeId.kEventSimSelected) AnnounceSelection();
                 sEventCount++;
-                try { if (sEventCount == 1) StyledNotification.Show(new StyledNotification.Format("TS3 evento " + e.Id + "; ponte " + sBridgeStatus, StyledNotification.NotificationStyle.kGameMessagePositive)); } catch { }
+                if (sEventCount == 1 && sBridgeAvailable)
+                {
+                    Log("first game event: " + e.Id);
+                    try { StyledNotification.Show(new StyledNotification.Format(ModText("Debug.FirstEvent"), StyledNotification.NotificationStyle.kGameMessagePositive)); } catch { }
+                }
                 Sim sim = e.Actor as Sim;
                 if (PlayerModeEnabled && sim != null && !IsLocalPlayerSim(sim.SimDescription))
                 {
@@ -334,8 +347,16 @@ namespace TS3MultiplayerObservation
             ulong data2 = *(ulong*)(sBufferPtr + 8324);
             sBufferPtr[8300] = 0;
             if (simId == 0) return;
+            if (type >= LampAuto && type <= LampOn) { ReceiveRoomLamp(type, simId, data1, data2); return; }
             if (type == 0xffffffc2) { ReceiveServerWorldClock(simId, data1, data2); return; }
-            if (type == 0xffffffc3 || type == 0xffffffc7) { ReceivePlayerRecovery(type, simId, data1, data2); return; }
+            if (type == 0xffffffc3 || type == PlayerCheckpointAnnouncement || type == PlayerRecoveryReady)
+            {
+                ReceivePlayerRecovery(type, simId, data1, data2);
+                if (type == PlayerRecoveryReady && simId > PlayerNetworkBase && simId <= PlayerNetworkBase + 2 &&
+                    PlayerIncarnation((int)(simId - PlayerNetworkBase)) == data1)
+                    ObservePlayerProfiles("ready", simId, data1, data2);
+                return;
+            }
             if (type == 0xffffffc4) { ReceiveServerActionFinalized(simId, data1, data2); return; }
             if (type == ServerStateRepair) { ReceiveServerRepair(simId, data1, data2); return; }
             if (type == PlayerDisconnected) { ReceivePlayerDisconnect(simId); return; }
@@ -344,6 +365,20 @@ namespace TS3MultiplayerObservation
             if (type == PlayerFundsState || type == PlayerRelationshipState) { ReceivePlayerSessionState(type, simId, data1, data2); return; }
             if (type == InventorySnapshotAnnouncement) { ReceiveNetworkInventory(simId, data1, data2); return; }
             if (type == NetworkTravelAnnouncement) { ReceiveNetworkTravel(simId, data1, data2); return; }
+            if (type == ManualWalkPoseStart || type == ManualWalkPoseFinish) { ReceiveManualWalkPose(type, simId, data1, data2); return; }
+            if (type == DrivePoseStart || type == DrivePoseFinish) { ReceiveDrivePose(type, simId, data1, data2); return; }
+            if (type == DriveHorn) { ReceiveDriveHorn(simId, data1, data2); return; }
+            if (type == DriveImpact) { ReceiveDriveImpact(simId, data1, data2); return; }
+            if (type == DriveCarContactStart || type == DriveCarContactFinish)
+            { ReceiveDriveCarContact(type, simId, data1, data2); return; }
+            if (type == DriveParkStart || type == DriveParkFinish)
+            { ReceiveDriveParkedPose(type, simId, data1, data2); return; }
+            if (type == DriveParkPushStart || type == DriveParkPushFinish)
+            { ReceiveDriveParkedCarPush(type, simId, data1, data2); return; }
+            if (type == DriveRideRequest) { ReceiveDriveRideRequest(simId, data1, data2); return; }
+            if (type == DriveRideResponse) { ReceiveDriveRideResponse(simId, data1, data2); return; }
+            if (type == DriveRideExit) { ReceiveDriveRideExit(simId, data1); return; }
+            if (type == DriveRadio) { ReceiveDriveRadio(simId, data1, data2); return; }
             if (type >= InteractionRandomStream && type <= InteractionRandomValue) { ReceiveInteractionDecisionFrame(type, simId, data1, data2); return; }
             if (type == InteractionEventJournal) { ReceiveInteractionEventJournal(simId, data1, data2); return; }
             if (type >= PlayerStatePosition && type <= PlayerStateOutfit) { ReceivePlayerStateFrame(type, simId, data1, data2); return; }
@@ -353,6 +388,15 @@ namespace TS3MultiplayerObservation
             // only an announcement, never a request to change our active family.
             if (PlayerModeEnabled && type == (uint)EventTypeId.kEventSimSelected) return;
             if (type == RichInteractionCommand) { InvalidatePlayerState(simId); ReceiveWireInteraction(simId, data1, data2); return; }
+            if (type == LiveBuyPlacementFrame)
+            {
+                sBuyPlacementIncoming.Enqueue(new BuyPlacementFrame { Sim = simId, Revision = data1, Hash = data2 });
+                return;
+            }
+            if (type == BuyPresenceFrame) { ReceiveBuyPresence(simId, data1, data2); return; }
+#if NATIVE_BUILD_TRACE
+            if (type == BuildWallFrame) { sWallIncoming.Enqueue(new WallPacket { Sim = simId, Revision = data1, Hash = data2 }); return; }
+#endif
             if (PlayerModeEnabled && IsLocalPlayerSim(FindNetworkSim(simId))) return;
             if (type >= BuildObjectHeader && type <= BuildWallsChanged)
             {
@@ -438,7 +482,7 @@ namespace TS3MultiplayerObservation
                             sRemoteChats[data2] = interaction;
                             sRemoteInteractionIds[interaction.Id] = true;
                             if (description.CreatedSim.InteractionQueue.Add(interaction))
-                                StyledNotification.Show(new StyledNotification.Format("TS3 rede: conversa remota enfileirada", StyledNotification.NotificationStyle.kGameMessagePositive));
+                                StyledNotification.Show(new StyledNotification.Format(ModText("Debug.RemoteSocialQueued"), StyledNotification.NotificationStyle.kGameMessagePositive));
                             else { sRemoteChats.Remove(data2); sRemoteInteractionIds.Remove(interaction.Id); }
                         }
                     }
@@ -450,7 +494,7 @@ namespace TS3MultiplayerObservation
                     if (sRemoteChats.TryGetValue(data1, out remoteInteraction) && description.CreatedSim.InteractionQueue != null)
                     {
                         if (description.CreatedSim.InteractionQueue.CancelInteraction(remoteInteraction.Id))
-                            StyledNotification.Show(new StyledNotification.Format("TS3 rede: conversa remota cancelada", StyledNotification.NotificationStyle.kGameMessagePositive));
+                            StyledNotification.Show(new StyledNotification.Format(ModText("Debug.RemoteSocialCanceled"), StyledNotification.NotificationStyle.kGameMessagePositive));
                         sRemoteChats.Remove(data1);
                     }
                 }
@@ -561,6 +605,7 @@ namespace TS3MultiplayerObservation
         private static void OnUiTick(WindowBase sender, UIEventArgs args)
         {
             if (MultiplayerSessionFailed) { PublishPendingMultiplayerFailure(); return; }
+            PresentDriveCamera();
             // The engine can restore Pause after the world-load callback. A
             // paused simulator cannot run the queued correction task, so the
             // live UI tick must release that inherited speed first.
@@ -579,8 +624,13 @@ namespace TS3MultiplayerObservation
             if (sBuildSubscribed) return;
             World.OnObjectPlacedInLotEventHandler += OnBuildObjectPlaced;
             World.OnObjectPendingDestructionEventHandler += OnBuildObjectDestroyed;
+            World.OnHandToolSoldCallback += OnBuyObjectSold;
+            World.OnHandToolEditCallback += OnBuyObjectEdited;
             World.OnObjectLotUpdateEventHandler += OnBuildObjectUpdated;
             World.OnWallsChangedCallback += OnBuildWallsChanged;
+#if NATIVE_BUILD_TRACE
+            World.OnUndoRedoStateChangeCallback += OnConstructionHistoryChanged;
+#endif
             LotManager.EnteringBuildBuyMode += OnEnterBuildMode;
             LotManager.ExitingBuildBuyMode += OnExitBuildMode;
             sBuildSubscribed = true;
@@ -592,8 +642,13 @@ namespace TS3MultiplayerObservation
             if (!sBuildSubscribed) return;
             World.OnObjectPlacedInLotEventHandler -= OnBuildObjectPlaced;
             World.OnObjectPendingDestructionEventHandler -= OnBuildObjectDestroyed;
+            World.OnHandToolSoldCallback -= OnBuyObjectSold;
+            World.OnHandToolEditCallback -= OnBuyObjectEdited;
             World.OnObjectLotUpdateEventHandler -= OnBuildObjectUpdated;
             World.OnWallsChangedCallback -= OnBuildWallsChanged;
+#if NATIVE_BUILD_TRACE
+            World.OnUndoRedoStateChangeCallback -= OnConstructionHistoryChanged;
+#endif
             LotManager.EnteringBuildBuyMode -= OnEnterBuildMode;
             LotManager.ExitingBuildBuyMode -= OnExitBuildMode;
             sInBuildMode = false;
@@ -603,7 +658,11 @@ namespace TS3MultiplayerObservation
         }
 
         private static void OnEnterBuildMode() { sInBuildMode = true; PublishShared(BuildThreadObservation, 3, 0, 1); Log("build mode entered"); }
-        private static void OnExitBuildMode() { sInBuildMode = false; Log("build mode exited"); }
+        private static void OnExitBuildMode()
+        {
+            sInBuildMode = false;
+            Log("build mode exited");
+        }
 
         private static unsafe void ReceiveBuildObservation(uint type, ulong lot, ulong data1, ulong data2)
         {
@@ -642,26 +701,57 @@ namespace TS3MultiplayerObservation
         private static void OnBuildObjectPlaced(object sender, EventArgs e)
         {
             World.OnObjectPlacedInLotEventArgs a = e as World.OnObjectPlacedInLotEventArgs;
+            if (PlayerNetworkTransportEnabled)
+            {
+                if (a != null) ObserveBuyPlacement(a.LotId, a.ObjectId, false);
+                return;
+            }
             if (sInBuildMode && !sApplyingBuild && a != null) CaptureBuildObject(a.LotId, a.ObjectId.Value, "placed");
         }
         private static void OnBuildObjectUpdated(object sender, EventArgs e)
         {
             World.OnObjectLotUpdateEventArgs a = e as World.OnObjectLotUpdateEventArgs;
+            if (PlayerNetworkTransportEnabled) return;
             if (sInBuildMode && !sApplyingBuild && a != null) CaptureBuildObject(a.LotId, a.ObjectId.Value, "updated");
         }
         private static void OnBuildObjectDestroyed(object sender, EventArgs e)
         {
             World.OnObjectPendingDestructionEventArgs a = e as World.OnObjectPendingDestructionEventArgs;
+            if (PlayerNetworkTransportEnabled)
+            {
+                if (a != null) ObserveBuyPlacement(a.LotId, a.ObjectId, true);
+                return;
+            }
             if (!sInBuildMode || sApplyingBuild || a == null || a.LotId == 0 || a.ObjectId.Value == 0) return;
             if (!PublishShared(BuildObjectDestroy, a.LotId, a.ObjectId.Value, 0)) Log("build destroy dropped: ring full");
             else Log("build destroy lot=" + a.LotId + " object=" + a.ObjectId.Value);
         }
         private static void OnBuildWallsChanged(object sender, World.WallsEventArgs e)
         {
+#if NATIVE_BUILD_TRACE
+            if (e != null && NativeBuyTrialActive() && sNativeBuyDestination == InWorldState.SubState.BuildMode)
+                Log("construction walls changed lot=" + e.LotId);
+#endif
+            if (PlayerNetworkTransportEnabled) return;
             if (!sInBuildMode || sApplyingBuild || e == null || e.LotId == 0) return;
             if (!PublishShared(BuildWallsChanged, e.LotId, 0, 0)) Log("build walls notification dropped: ring full");
             else Log("build walls changed lot=" + e.LotId + " geometry unavailable");
         }
+
+#if NATIVE_BUILD_TRACE
+        private static void OnConstructionHistoryChanged(object sender, EventArgs e)
+        {
+            var history = e as World.UndoRedoStateChangeEventArgs;
+            if (history != null && NativeBuyTrialActive())
+            {
+                ObserveBuyUndoHistory(history.UndoListLen, history.RedoListLen);
+                if (sNativeBuyDestination != InWorldState.SubState.BuildMode) return;
+                Log("construction history lot=" + sNativeBuyTrialLot.LotId +
+                    " undo=" + history.UndoListLen + " redo=" + history.RedoListLen);
+                ConfirmWallEdit(history.UndoListLen, history.RedoListLen);
+            }
+        }
+#endif
 
         private static unsafe void CaptureBuildObject(ulong lot, ulong id, string reason)
         {
@@ -902,17 +992,35 @@ namespace TS3MultiplayerObservation
         private static ulong NetworkObjectId(IGameObject value)
         {
             if (value == null) return 0;
+            ulong purchaseId;
+            GameObject purchased;
+            if (sLiveBuyObjectIds.TryGetValue(value.ObjectId.Value, out purchaseId) &&
+                sLiveBuyObjects.TryGetValue(purchaseId, out purchased) && purchased == value) return purchaseId;
             Sim sim = value as Sim;
             if (sim != null && sim.SimDescription != null)
             {
                 ulong id = NetworkSimId(sim.SimDescription);
                 if (id > 0x5453335000000000UL && id <= 0x5453335000000008UL) return id;
             }
+            CarOwnable car = value as CarOwnable;
+            if (car != null)
+                foreach (KeyValuePair<ulong, CarOwnable> pair in sDriveCars)
+                    if (pair.Value == car) return pair.Key + DriveCarNetworkOffset;
             return value.ObjectId.Value;
         }
 
         private static IGameObject FindNetworkObject(ulong id)
         {
+            if ((id & ~LiveBuyObjectMask) == LiveBuyObjectPrefix)
+            {
+                GameObject purchased;
+                return sLiveBuyObjects.TryGetValue(id, out purchased) && !purchased.HasBeenDestroyed ? purchased : null;
+            }
+            if (id > PlayerNetworkBase + DriveCarNetworkOffset && id <= PlayerNetworkBase + DriveCarNetworkOffset + 8)
+            {
+                CarOwnable car;
+                return sDriveCars.TryGetValue(id - DriveCarNetworkOffset, out car) && car != null && !car.HasBeenDestroyed ? car : null;
+            }
             if (id > 0x5453335000000000UL && id <= 0x5453335000000008UL)
             {
                 SimDescription description = FindNetworkSim(id);

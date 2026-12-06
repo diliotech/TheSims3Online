@@ -13,8 +13,9 @@ The working directory originally contained **48,835 files and about 2.96 GB** ou
 | Other `artifacts/`, `evidencias-rea*.json` | Excluded, kept locally | Large research evidence, often derived from the game or containing runtime information. |
 | `artifacts/baselines/Sunset Valley.sims3` and manifest | Published | The one prepared starting save, five files and SHA-256 manifest, used by the default server configuration. |
 | `probe/obj/`, `probe/bin/`, root `.obj`, `scripts/*.asm.txt` | Excluded, kept locally | Generated build and disassembly output. |
-| `probe/resources/NoIntroMaxis.package` and extracted EA DLLs | Excluded | Game or third-party data; each contributor uses their own installation. |
-| `release/TS3MultiplayerObservation-v35.package` and `manifest.json` | Published | First-party mod package without NoIntro; size and SHA-256 recorded. No real-game test of this build in the current round. |
+| Extracted EA DLLs | Excluded | Contributors use their own installation. |
+| `probe/resources/NoIntroMaxis.package` | Build input | Pinned data-only source for the 14 opening-video replacements. |
+| `release/TS3MultiplayerObservation-v35.package` and `manifest.json` | Release files | Mod with all 14 verified NoIntroMaxis resources, size and SHA-256. |
 | `release/TS3RingBridge.asi`, `TS3ChatOverlay.asi`, `TS3WindowLayout.exe`, `native-manifest.json` | Published | First-party native builds and hashes. The overlay's ImGui and MinHook license notices are published alongside them. |
 | `release/TS3MP.S3MMInteractionObserver.dll` and manifest | Published | First-party interaction observer and source/upstream identity checks. |
 | `assets/loading-screen.png`, `loading-text.json`, and `release/TS3MultiplayerLoading*.package` | Published | Source artwork, English captions, and the default loading packages. The screen package contains adapted layouts from the maintainer's local game installation. The maintainer confirmed they can publicly redistribute the encoded music package; source MP3s stay local. Contributors can build replacements using `LOADING-ASSETS.md`. |

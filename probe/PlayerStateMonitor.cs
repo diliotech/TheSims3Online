@@ -157,6 +157,10 @@ namespace TS3MultiplayerObservation
 
         private static unsafe void PublishPlayerStateSnapshot(Sim owner)
         {
+            // Instantiation and inventory import may yield to this pump. D0
+            // opens the owner-only FIFO, and the restored pose must be applied
+            // before any frame from the new incarnation can become canonical.
+            if (!sPlayerRegistrationPublished || !PlayerRecoveryApplied) return;
             bool preparingRecovery = PlayerNetworkTransportEnabled && !sRecoveryReadySent && PlayerRecoveryPreparationSafe(owner);
             if ((!PlayerStateCanReconcile(owner) && !preparingRecovery) || owner.LotCurrent == null) return;
             OutfitCategories category = owner.CurrentOutfitCategory;

@@ -5,6 +5,12 @@ Permanent rule: act quickly, avoid overengineering, reuse what exists and valida
 
 Historical local chat implementation from October 2026. The current `/2` server uses authenticated event/chat channels and the `/10` relay; its temporary public-link experiment wraps those channels in WSS. The ports, process identity and local-only claims below describe the old prototype. See [NETWORK-AND-SERVER.md](NETWORK-AND-SERVER.md) and [DIRECT-LINK-TEST.md](DIRECT-LINK-TEST.md).
 
+## Current chat localization
+
+Classic and SAMP chat use the same overlay catalog for their controls and system notices. The overlay translates connection, presence and action-cancellation notices for each recipient. Player-authored messages and chat bubbles are displayed as sent. The automated relay test checks the three catalogs, system notice mappings, UTF-8 messages, bubbles and reconnection. Visual verification of the translated overlay in the game is pending. [Localization workflow](LOCALIZATION.md)
+
+## Historical implementation
+
 The original `.asi` was copied to `native/chat_overlay`, integrated into the chat relay and compiled. The original installed has been preserved in `artifacts/TS3ChatOverlay-original.asi`. The overlay from the networked version, before scaling, has been preserved in `artifacts/TS3ChatOverlay-first-network.asi`. The corrected scaling file is installed as `Game/Bin/TS3ChatOverlay.asi`.
 
 The `Start-TS3-Multiplayer.cmd` launcher turns on local services, opens the game and the second profile in windowed mode, and starts `TS3WindowLayout.exe` to keep the two windows side by side. Do not run it with other `TS3W.exe` instances open. The current supervisor process terminates its relay when the two instances it started terminate. There are backups of previous mod packs in `artifacts/`.

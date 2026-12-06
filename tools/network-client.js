@@ -21,6 +21,7 @@ const fileHash = async file => {
 function loadConfig(file = process.env.TS3_MP_CONFIG || path.join(root, 'multiplayer.config.json')) {
   const config = JSON.parse(fs.readFileSync(path.resolve(file), 'utf8'));
   config.serverUrl = process.env.TS3_MP_SERVER_URL || config.serverUrl;
+  config.bridgeIdentity = process.env.TS3_MP_BRIDGE_IDENTITY || null;
   config.room = process.env.TS3_MP_ROOM_ID || config.room;
   config.playerName = process.env.TS3_MP_PLAYER_NAME || config.playerName;
   config.gameExecutable = path.resolve(process.env.TS3_GAME_EXE || config.gameExecutable);
@@ -97,12 +98,10 @@ async function downloadFile(serverUrl, route, target, expected, token) {
   } finally {clearTimeout(timer); if (fs.existsSync(temp)) fs.unlinkSync(temp);}
 }
 
-async function contentFingerprint(gameExecutable, documents, extraFiles = []) {
-  const records = []; const gameRoot = path.resolve(path.dirname(gameExecutable), '../..');
+async function contentFingerprint(build, documents, extraFiles = []) {
+  const records = [['game/version', build.version]];
   // EP/SP installations are ignored by the process-local base-game filter.
   // Their presence on disk must not split otherwise identical base clients.
-  const baseSku = path.join(gameRoot, 'Game/Bin/skuversion.txt');
-  if (fs.existsSync(baseSku)) records.push(['game/base/skuversion.txt', await fileHash(baseSku)]);
   async function walk(directory, prefix = '') {
     if (!fs.existsSync(directory)) return;
     for (const entry of fs.readdirSync(directory, {withFileTypes: true}).sort((a,b) => a.name.localeCompare(b.name))) {
@@ -128,18 +127,18 @@ async function contentFingerprint(gameExecutable, documents, extraFiles = []) {
 async function computeCompatibility(config, documents = null) {
   const build = assertSupportedGameVersion(config.gameExecutable);
   return {
-    gameversion: `${build.channel}:${build.version}:${build.code}`,
+    gameversion: build.version,
     contentmode: 'base-only-clean-profile-v1',
     game: await fileHash(config.gameExecutable),
-    mod: await fileHash(path.join(root, 'artifacts/TS3MultiplayerObservation-v35.package')),
+    mod: await fileHash(config.packageSource || path.join(root, 'artifacts/TS3MultiplayerObservation-v35.package')),
     bridge: await fileHash(path.join(root, 'artifacts/native/TS3RingBridge.asi')),
-    overlay: await fileHash(path.join(root, 'artifacts/native/TS3ChatOverlay-real.asi')),
+    overlay: await fileHash(config.overlaySource || path.join(root, 'artifacts/native/TS3ChatOverlay-real.asi')),
     s3mm: await fileHash(path.join(root, 'artifacts/s3mm-experiment/release/Sims3MonoModder.asi')),
     interactionhook: await fileHash(path.join(root, 'artifacts/s3mm-interaction-observer/TS3MP.S3MMInteractionObserver.dll')),
     ...(config.loadingMusicPackage ? {loadingmusic: await fileHash(path.resolve(root, config.loadingMusicPackage))} : {}),
     ...(config.loadingTextPackage ? {loadingtext: await fileHash(path.resolve(root, config.loadingTextPackage))} : {}),
     ...(config.loadingScreenPackage ? {loadingscreen: await fileHash(path.resolve(root, config.loadingScreenPackage))} : {}),
-    content: await contentFingerprint(config.gameExecutable, documents, config.contentFiles || []),
+    content: await contentFingerprint(build, documents, config.contentFiles || []),
   };
 }
 
@@ -235,7 +234,7 @@ function networkEnvironment(client, inherited = process.env) {
   const {identity} = client; const url = new URL(client.serverUrl);
   const env = {...inherited,
     TS3_MP_BASE_ONLY: '1',
-    TS3_MP_SPAWN: '1', TS3_MP_PLAYER_ID: `player-${identity.slot}`, TS3_MP_PLAYER_NAME: identity.name || client.name || `Jogador ${identity.slot}`,
+    TS3_MP_SPAWN: '1', TS3_MP_PLAYER_ID: `player-${identity.slot}`, TS3_MP_PLAYER_NAME: identity.name || client.name || '',
     TS3_MP_PLAYER_SLOT: String(identity.slot), TS3_MP_CLIENT_ID: String(identity.playerId), TS3_MP_CONNECTION_NONCE: String(identity.connectionNonce),
     TS3_MP_AUTH_TOKEN: identity.token, TS3_MP_SERVER_URL: client.serverUrl, TS3_MP_ROOM_ID: client.room,
     TS3_MP_SERVER_HOST: url.hostname.replace(/^\[|\]$/g, ''), TS3_MP_EVENT_PORT: String(identity.eventPort), TS3_MP_CHAT_PORT: String(identity.chatPort),
